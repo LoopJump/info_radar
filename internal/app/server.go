@@ -68,6 +68,15 @@ func keyFileConfigured(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+type contextKey string
+
+const developerUntilKey contextKey = "developer_until"
+
+func developerActive(r *http.Request) bool {
+	v, _ := r.Context().Value(developerUntilKey).(sql.NullTime)
+	return v.Valid && v.Time.After(time.Now())
+}
+
 type apiError struct {
 	Status        int
 	Code, Message string
@@ -168,7 +177,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var csrf string
-	err = s.DB.QueryRowContext(r.Context(), `UPDATE auth_session SET last_seen_at=now() WHERE token_hash=$1 AND expires_at>now() AND last_seen_at>now()-interval '12 hours' RETURNING csrf_token`, digest(cookie.Value)).Scan(&csrf)
+	var developerUntil sql.NullTime
+	err = s.DB.QueryRowContext(r.Context(), `UPDATE auth_session SET last_seen_at=now() WHERE token_hash=$1 AND expires_at>now() AND last_seen_at>now()-interval '12 hours' RETURNING csrf_token,developer_until`, digest(cookie.Value)).Scan(&csrf, &developerUntil)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			errorResponse(w, r, fail(401, "会话已失效，请重新登录"))
@@ -181,10 +191,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, r, fail(403, "CSRF 校验失败"))
 		return
 	}
+	r = r.WithContext(context.WithValue(r.Context(), developerUntilKey, developerUntil))
+	if r.URL.Path == "/api/v1/developer/session" {
+		switch r.Method {
+		case "POST":
+			err = s.enableDeveloper(w, r, cookie.Value)
+		case "DELETE":
+			err = s.disableDeveloper(w, r, cookie.Value)
+		default:
+			err = fail(405, "方法不支持")
+		}
+		if err != nil {
+			errorResponse(w, r, err)
+		}
+		return
+	}
 	if r.URL.Path == "/api/v1/session" {
 		switch r.Method {
 		case "GET":
-			write(w, 200, map[string]any{"csrf_token": csrf, "authenticated": true})
+			var devUntil any
+			active := developerActive(r)
+			if active {
+				devUntil = developerUntil.Time
+			}
+			write(w, 200, map[string]any{"csrf_token": csrf, "authenticated": true, "developer_mode": active, "developer_until": devUntil})
 		case "DELETE":
 			_, err = s.DB.ExecContext(r.Context(), `DELETE FROM auth_session WHERE token_hash=$1`, digest(cookie.Value))
 			if err != nil {
@@ -202,6 +232,64 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, r, err)
 	}
 }
+func (s *Server) verifyAdminPassword(r *http.Request, password, prefix string) error {
+	if len(password) > 1024 {
+		return fail(401, "验证失败")
+	}
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	for _, key := range []string{prefix + "-account", prefix + "-ip-" + digest(ip)} {
+		var count int
+		err := s.DB.QueryRowContext(r.Context(), `INSERT INTO login_limit(key,attempts,window_start) VALUES($1,1,now()) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limit.window_start<now()-interval '1 minute' THEN 1 ELSE login_limit.attempts+1 END,window_start=CASE WHEN login_limit.window_start<now()-interval '1 minute' THEN now() ELSE login_limit.window_start END RETURNING attempts`, key).Scan(&count)
+		if err != nil {
+			return err
+		}
+		if count > 10 {
+			return fail(429, "尝试过多，请一分钟后重试")
+		}
+	}
+	var hash string
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT password_hash FROM admin_account WHERE singleton`).Scan(&hash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fail(401, "验证失败")
+		}
+		return err
+	}
+	if !auth.Verify(hash, password) {
+		return fail(401, "验证失败")
+	}
+	return nil
+}
+
+func (s *Server) enableDeveloper(w http.ResponseWriter, r *http.Request, sessionValue string) error {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if err := s.verifyAdminPassword(r, in.Password, "developer"); err != nil {
+		return err
+	}
+	var until time.Time
+	err := s.DB.QueryRowContext(r.Context(), `UPDATE auth_session SET developer_until=now()+interval '15 minutes' WHERE token_hash=$1 AND expires_at>now() RETURNING developer_until`, digest(sessionValue)).Scan(&until)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fail(401, "会话已失效，请重新登录")
+		}
+		return err
+	}
+	write(w, 200, map[string]any{"developer_mode": true, "expires_at": until})
+	return nil
+}
+
+func (s *Server) disableDeveloper(w http.ResponseWriter, r *http.Request, sessionValue string) error {
+	if _, err := s.DB.ExecContext(r.Context(), `UPDATE auth_session SET developer_until=NULL WHERE token_hash=$1`, digest(sessionValue)); err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"developer_mode": false})
+	return nil
+}
+
 func (s *Server) cookie(w http.ResponseWriter, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: "radar_session", Value: value, Path: "/", HttpOnly: true, Secure: s.Config.Secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
 }

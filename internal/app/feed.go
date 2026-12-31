@@ -313,9 +313,18 @@ func (s *Server) readState(w http.ResponseWriter, r *http.Request, id string) er
 func (s *Server) usage(w http.ResponseWriter, r *http.Request) error {
 	scope := r.URL.Query().Get("scope")
 	task := r.URL.Query().Get("task")
-	model := r.URL.Query().Get("model")
+	modelName := r.URL.Query().Get("model")
+	provider := r.URL.Query().Get("provider")
 	from := r.URL.Query().Get("from")
 	to := r.URL.Query().Get("to")
+	tz := r.URL.Query().Get("timezone")
+	if tz == "" {
+		tz = "Asia/Shanghai"
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return fail(422, "无效时区")
+	}
 	if from != "" {
 		if _, e := time.Parse(time.RFC3339, from); e != nil {
 			return fail(422, "from 必须为带时区时间")
@@ -326,14 +335,73 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) error {
 			return fail(422, "to 必须为带时区时间")
 		}
 	}
-	items, err := store.List(r.Context(), s.DB, `SELECT row_to_json(x) FROM (SELECT * FROM usage_call WHERE ($1='' OR scope=$1) AND ($2='' OR task=$2) AND ($3='' OR model=$3) AND (NULLIF($4,'') IS NULL OR called_at>=NULLIF($4,'')::timestamptz) AND (NULLIF($5,'') IS NULL OR called_at<NULLIF($5,'')::timestamptz) ORDER BY called_at DESC LIMIT 100) x`, scope, task, model, from, to)
+	limit, err := intQuery(r, "limit", 100, 500)
 	if err != nil {
 		return err
 	}
-	groups, err := store.List(r.Context(), s.DB, `SELECT row_to_json(x) FROM (SELECT (called_at AT TIME ZONE 'Asia/Shanghai')::date AS day,scope,task,model,currency,count(*) AS calls,count(*) FILTER(WHERE tokens IS NULL) AS unknown_usage_calls,count(*) FILTER(WHERE cost IS NULL) AS unknown_cost_calls,sum((tokens->>'prompt_tokens')::bigint) AS input_tokens,sum((tokens->>'completion_tokens')::bigint) AS output_tokens,sum(cost) AS estimated_cost FROM usage_call WHERE ($1='' OR scope=$1) AND ($2='' OR task=$2) AND ($3='' OR model=$3) AND (NULLIF($4,'') IS NULL OR called_at>=NULLIF($4,'')::timestamptz) AND (NULLIF($5,'') IS NULL OR called_at<NULLIF($5,'')::timestamptz) GROUP BY 1,2,3,4,5 ORDER BY 1 DESC) x`, scope, task, model, from, to)
+	items, err := store.List(r.Context(), s.DB, `SELECT row_to_json(x) FROM (SELECT * FROM usage_call WHERE ($1='' OR scope=$1) AND ($2='' OR task=$2) AND ($3='' OR model=$3) AND ($4='' OR provider=$4) AND (NULLIF($5,'') IS NULL OR called_at>=NULLIF($5,'')::timestamptz) AND (NULLIF($6,'') IS NULL OR called_at<NULLIF($6,'')::timestamptz) ORDER BY called_at DESC LIMIT $7) x`, scope, task, modelName, provider, from, to, limit)
 	if err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"items": items, "groups": groups, "as_of": time.Now().UTC(), "next_cursor": nil, "details_limit": 100})
+	groups, err := store.List(r.Context(), s.DB, `SELECT row_to_json(x) FROM (
+		SELECT (called_at AT TIME ZONE $6)::date AS day,provider,scope,task,model,currency,
+		count(*) AS calls,
+		count(*) FILTER(WHERE status='succeeded') AS succeeded_calls,
+		count(*) FILTER(WHERE status IN ('failed','invalid_output','unknown')) AS failed_calls,
+		count(*) FILTER(WHERE tokens IS NULL) AS unknown_usage_calls,
+		count(*) FILTER(WHERE cost IS NULL) AS unknown_cost_calls,
+		sum((tokens->>'prompt_tokens')::bigint) AS input_tokens,
+		sum((tokens->>'completion_tokens')::bigint) AS output_tokens,
+		sum((tokens->>'prompt_cache_hit_tokens')::bigint) AS cache_hit_tokens,
+		sum((tokens->>'prompt_cache_miss_tokens')::bigint) AS cache_miss_tokens,
+		round(avg(latency_ms))::int AS avg_latency_ms,
+		max(latency_ms) AS max_latency_ms,
+		sum(cost) AS estimated_cost
+		FROM usage_call WHERE ($1='' OR scope=$1) AND ($2='' OR task=$2) AND ($3='' OR model=$3) AND ($4='' OR provider=$4)
+		AND (NULLIF($5,'') IS NULL OR called_at>=NULLIF($5,'')::timestamptz) AND (NULLIF($7,'') IS NULL OR called_at<NULLIF($7,'')::timestamptz)
+		GROUP BY 1,provider,scope,task,model,currency ORDER BY 1 DESC,provider,scope,task,model) x`, scope, task, modelName, provider, from, tz, to)
+	if err != nil {
+		return err
+	}
+	summarySQL := `SELECT row_to_json(x) FROM (
+		SELECT currency,count(*) AS calls,
+		count(*) FILTER(WHERE status='succeeded') AS succeeded_calls,
+		count(*) FILTER(WHERE status IN ('failed','invalid_output','unknown')) AS failed_calls,
+		count(*) FILTER(WHERE tokens IS NULL) AS unknown_usage_calls,
+		count(*) FILTER(WHERE cost IS NULL) AS unknown_cost_calls,
+		sum((tokens->>'prompt_tokens')::bigint) AS input_tokens,
+		sum((tokens->>'completion_tokens')::bigint) AS output_tokens,
+		round(avg(latency_ms))::int AS avg_latency_ms,
+		sum(cost) AS estimated_cost
+		FROM usage_call WHERE ($1='' OR scope=$1) AND ($2='' OR task=$2) AND ($3='' OR model=$3) AND ($4='' OR provider=$4)
+		AND called_at>=$5 AND called_at<$6 GROUP BY currency ORDER BY currency) x`
+	nowLocal := time.Now().In(loc)
+	dayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	dayEnd := dayStart.AddDate(0, 0, 1)
+	todaySummary, err := store.List(r.Context(), s.DB, summarySQL, scope, task, modelName, provider, dayStart, dayEnd)
+	if err != nil {
+		return err
+	}
+	rangeStart := dayStart.AddDate(0, 0, -29)
+	if from != "" {
+		if parsed, e := time.Parse(time.RFC3339, from); e == nil {
+			rangeStart = parsed
+		}
+	}
+	rangeEnd := dayEnd
+	if to != "" {
+		if parsed, e := time.Parse(time.RFC3339, to); e == nil {
+			rangeEnd = parsed
+		}
+	}
+	summary, err := store.List(r.Context(), s.DB, summarySQL, scope, task, modelName, provider, rangeStart, rangeEnd)
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{
+		"items": items, "groups": groups, "summary": summary,
+		"today": map[string]any{"start": dayStart, "end": dayEnd, "timezone": tz, "summary": todaySummary},
+		"as_of": time.Now().UTC(), "next_cursor": nil, "details_limit": limit,
+	})
 	return nil
 }

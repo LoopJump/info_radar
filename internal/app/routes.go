@@ -12,7 +12,7 @@ import (
 func (s *Server) route(w http.ResponseWriter, r *http.Request) error {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/")
 	parts := strings.Split(path, "/")
-	if len(parts) > 1 && parts[0] != "sources" && parts[0] != "preferences" && path != "schedules/preview" && !validID(parts[1]) {
+	if len(parts) > 1 && parts[0] != "sources" && parts[0] != "preferences" && parts[0] != "config" && parts[0] != "providers" && path != "schedules/preview" && !validID(parts[1]) {
 		return fail(422, "资源 ID 无效")
 	}
 	switch {
@@ -65,17 +65,27 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) error {
 	case path == "runs" && r.Method == "POST":
 		return s.startRun(w, r)
 	case path == "runs" && r.Method == "GET":
-		return s.list(w, r, `SELECT row_to_json(x) FROM (SELECT id,topic_id,kind,status,attempt,error,result,created_at,finished_at,available_at FROM run ORDER BY created_at DESC LIMIT 100) x`)
+		return s.listRuns(w, r)
 	case len(parts) == 2 && parts[0] == "runs" && r.Method == "GET":
-		var data []byte
-		err := s.DB.QueryRowContext(r.Context(), `SELECT jsonb_build_object('id',r.id,'run_id',r.id,'topic_id',r.topic_id,'kind',r.kind,'status',r.status,'attempt',r.attempt,'error',r.error,'result',r.result,'created_at',r.created_at,'steps',coalesce((SELECT jsonb_agg(to_jsonb(st)) FROM run_step st WHERE st.run_id=r.id),'[]'::jsonb),'search_queries',coalesce((SELECT jsonb_agg(to_jsonb(sq) ORDER BY sq.round,sq.created_at) FROM search_query sq WHERE sq.run_id=r.id),'[]'::jsonb)) FROM run r WHERE r.id=$1`, parts[1]).Scan(&data)
-		if err != nil {
-			return err
-		}
-		write(w, 200, json.RawMessage(data))
-		return nil
+		return s.runDetail(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "runs" && parts[2] == "retry" && r.Method == "POST":
 		return s.retryRun(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "steps" && parts[2] == "diagnostics" && r.Method == "GET":
+		return s.stepDiagnostics(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "steps" && parts[2] == "replay" && r.Method == "POST":
+		return s.replayStep(w, r, parts[1])
+	case path == "changes" && r.Method == "GET":
+		return s.listChanges(w, r)
+	case len(parts) == 3 && parts[0] == "changes" && parts[2] == "rollback" && r.Method == "POST":
+		return s.rollbackChange(w, r, parts[1])
+	case path == "config/export" && r.Method == "GET":
+		return s.exportConfig(w, r)
+	case path == "config/import/preview" && r.Method == "POST":
+		return s.previewConfigImport(w, r)
+	case path == "config/import/commit" && r.Method == "POST":
+		return s.commitConfigImport(w, r)
+	case path == "events" && r.Method == "GET":
+		return s.events(w, r)
 	case path == "feed" && r.Method == "GET":
 		return s.feed(w, r)
 	case path == "search" && r.Method == "GET":
@@ -103,13 +113,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) error {
 	case path == "usage" && r.Method == "GET":
 		return s.usage(w, r)
 	case path == "providers" && r.Method == "GET":
-		searchProviders := []any{}
-		for _, name := range s.Search.Names() {
-			p, _ := s.Search.Get(name)
-			searchProviders = append(searchProviders, map[string]any{"id": name, "configured": p != nil && p.Configured()})
-		}
-		write(w, 200, map[string]any{"items": []any{map[string]any{"id": "deepseek", "model": s.Config.Model, "configured": keyFileConfigured(s.Config.KeyFile), "data_sent": []string{"标题", "临时文本片段", "主题约束"}, "privacy": "正文仅在内存处理，发送至 DeepSeek；不保存原始请求或密钥。"}}, "search_providers": searchProviders})
-		return nil
+		return s.listProviders(w, r)
+	case len(parts) == 2 && parts[0] == "providers" && r.Method == "PUT":
+		return s.updateProvider(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "providers" && parts[2] == "test" && r.Method == "POST":
+		return s.testProvider(w, r, parts[1])
 	case path == "filtered" && r.Method == "GET":
 		return s.listFiltered(w, r)
 	case len(parts) == 3 && parts[0] == "filtered" && parts[2] == "restore" && r.Method == "POST":
@@ -312,7 +320,7 @@ func (s *Server) previewSchedule(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) retryRun(w http.ResponseWriter, r *http.Request, id string) error {
 	return s.mutate(w, r, map[string]string{"id": id}, 202, func(tx *sql.Tx) (any, error) {
 		var newID string
-		err := tx.QueryRowContext(r.Context(), `INSERT INTO run(topic_id,kind,params,parent_id) SELECT topic_id,kind,params,id FROM run WHERE id=$1 AND status IN ('failed','partial') RETURNING id`, id).Scan(&newID)
+		err := tx.QueryRowContext(r.Context(), `INSERT INTO run(topic_id,kind,params,parent_id,trigger) SELECT topic_id,kind,params,id,'retry' FROM run WHERE id=$1 AND status IN ('failed','partial') RETURNING id`, id).Scan(&newID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fail(409, "仅失败或部分失败的任务可重试")
 		}

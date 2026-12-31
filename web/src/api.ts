@@ -9,7 +9,7 @@ export async function api<T=any>(path:string, method='GET', body?:unknown, revis
  try {response=await fetch('/api/v1'+path,{method,headers,credentials:'same-origin',body:body===undefined?undefined:JSON.stringify(body)})}
  catch {throw new APIError(0,'网络连接失败，请检查连接后重试')}
  const data=await response.json();
- if(!response.ok){if(response.status===401)window.dispatchEvent(new Event('radar:unauthorized'));throw new APIError(response.status,data.message||'操作失败')}
+ if(!response.ok){if(response.status===401&&!path.startsWith('/developer/session'))window.dispatchEvent(new Event('radar:unauthorized'));throw new APIError(response.status,data.message||'操作失败')}
  if(data.csrf_token)csrf=data.csrf_token;
  return data as T;
 }

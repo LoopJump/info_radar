@@ -360,6 +360,13 @@ func (s *Server) applyRules(w http.ResponseWriter, r *http.Request, id string) e
 		if _, err := tx.ExecContext(r.Context(), `INSERT INTO source_rule(source_id,version,rules,validation,active) VALUES($1,$2,$3,$4,true)`, id, maxVersion+1, string(in.Rules), string(valRaw)); err != nil {
 			return nil, err
 		}
+		diff := map[string]any{"before": map[string]any{"rules": json.RawMessage(current)}, "after": map[string]any{"rules": in.Rules}}
+		if err := logChangeTx(r.Context(), tx, "source_rule/"+id, "admin", active, maxVersion+1, diff, json.RawMessage(valRaw), nil); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(r.Context(), `UPDATE config_state SET version=version+1,updated_at=now()`); err != nil {
+			return nil, err
+		}
 		return map[string]any{"source_id": id, "version": maxVersion + 1, "rules": json.RawMessage(in.Rules), "validation": validation}, nil
 	})
 }
@@ -404,6 +411,13 @@ func (s *Server) repairRules(w http.ResponseWriter, r *http.Request, id string) 
 		if _, err := tx.ExecContext(r.Context(), `INSERT INTO source_rule(source_id,version,rules,validation,active) VALUES($1,$2,$3,$4,true)`, id, maxVersion+1, string(raw), string(valRaw)); err != nil {
 			return nil, err
 		}
+		diff := map[string]any{"before": map[string]any{"rules": json.RawMessage(activeRules)}, "after": map[string]any{"rules": json.RawMessage(raw)}}
+		if err := logChangeTx(r.Context(), tx, "source_rule/"+id, "system", activeVersion, maxVersion+1, diff, json.RawMessage(valRaw), nil); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(r.Context(), `UPDATE config_state SET version=version+1,updated_at=now()`); err != nil {
+			return nil, err
+		}
 		return map[string]any{"source_id": id, "version": maxVersion + 1, "previous_version": activeVersion, "rules": newRules, "validation": validation}, nil
 	})
 }
@@ -435,7 +449,16 @@ func (s *Server) rollbackRules(w http.ResponseWriter, r *http.Request, id string
 		if _, err := tx.ExecContext(r.Context(), `UPDATE source_rule SET active=false WHERE source_id=$1 AND active`, id); err != nil {
 			return nil, err
 		}
+		var activeRules []byte
+		_ = tx.QueryRowContext(r.Context(), `SELECT rules FROM source_rule WHERE source_id=$1 AND version=$2`, id, active).Scan(&activeRules)
 		if _, err := tx.ExecContext(r.Context(), `UPDATE source_rule SET active=true WHERE source_id=$1 AND version=$2`, id, target); err != nil {
+			return nil, err
+		}
+		diff := map[string]any{"before": map[string]any{"rules": json.RawMessage(activeRules)}, "after": map[string]any{"rules": json.RawMessage(rules)}}
+		if err := logChangeTx(r.Context(), tx, "source_rule/"+id, "admin", active, target, diff, map[string]any{"source": "manual_rollback"}, nil); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(r.Context(), `UPDATE config_state SET version=version+1,updated_at=now()`); err != nil {
 			return nil, err
 		}
 		return map[string]any{"source_id": id, "version": target, "rules": json.RawMessage(rules)}, nil

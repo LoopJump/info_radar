@@ -655,6 +655,10 @@ func (w *Worker) publishEdition(ctx context.Context, r Run, scope, kind string, 
 	if _, err := tx.ExecContext(ctx, `UPDATE edition SET updated_at=now() WHERE id=$1`, editionID); err != nil {
 		return nil, errors.New("edition_save_failed")
 	}
+	eventPayload, _ := json.Marshal(map[string]any{"edition_id": editionID, "scope": scope, "kind": kind, "version": newVersion, "status": snap.Status})
+	if _, err := tx.ExecContext(ctx, `INSERT INTO event_log(type,payload) VALUES('edition.published',$1)`, string(eventPayload)); err != nil {
+		return nil, errors.New("edition_save_failed")
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, errors.New("edition_save_failed")
 	}

@@ -119,7 +119,7 @@ func (w *Worker) Schedule(ctx context.Context) error {
 	}
 	now := time.Now()
 	for _, d := range list {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run(topic_id,kind,schedule_id,scheduled_at) VALUES($1,$2,$3,$4) ON CONFLICT(schedule_id,scheduled_at) DO NOTHING`, d.topic, d.kind, d.id, d.at); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run(topic_id,kind,schedule_id,scheduled_at,trigger) VALUES($1,$2,$3,$4,'scheduled') ON CONFLICT(schedule_id,scheduled_at) DO NOTHING`, d.topic, d.kind, d.id, d.at); err != nil {
 			return err
 		}
 		next := nextScheduleRun(now, d.at, d.minutes, d.tz, d.kind)
@@ -288,6 +288,11 @@ func (w *Worker) finish(ctx context.Context, r Run, result any, runErr error) {
 	raw, _ := json.Marshal(result)
 	_, err = tx.ExecContext(ctx, `UPDATE run SET status=$1,error=$2,result=$3,lease_until=NULL,available_at=now()+($4::text||' seconds')::interval,finished_at=CASE WHEN $1='queued' THEN NULL ELSE now() END WHERE id=$5`, status, msg, string(raw), delay, r.ID)
 	if err == nil {
+		payload, _ := json.Marshal(map[string]any{"run_id": r.ID, "status": status, "kind": r.Kind, "topic_id": r.Topic})
+		_, _ = tx.ExecContext(ctx, `INSERT INTO event_log(type,payload) VALUES('run.updated',$1)`, string(payload))
+		if status == "succeeded" && (r.Kind == "subscription" || r.Kind == "backfill" || r.Kind == "search" || r.Kind == "deep_analysis") {
+			_, _ = tx.ExecContext(ctx, `INSERT INTO event_log(type,payload) VALUES('feed.ready',$1)`, string(payload))
+		}
 		_ = tx.Commit()
 	}
 }

@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	_ "github.com/lib/pq"
 	"info-radar/internal/app"
 	"info-radar/internal/auth"
+	"info-radar/internal/backup"
 	"info-radar/internal/collector"
 	"info-radar/internal/jobs"
 	"info-radar/internal/model"
@@ -73,16 +75,45 @@ func run() error {
 		return nil
 	case "init-admin", "reset-admin":
 		return admin(db, mode, os.Args[2:])
+	case "backup":
+		flags := flag.NewFlagSet("backup", flag.ContinueOnError)
+		output := flags.String("output", "", "backup file path")
+		if err := flags.Parse(os.Args[2:]); err != nil {
+			return err
+		}
+		manifest, err := backup.Create(ctx, db, dsn, *output)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(manifest, "", "  ")
+		fmt.Println(string(raw))
+		return nil
+	case "restore":
+		flags := flag.NewFlagSet("restore", flag.ContinueOnError)
+		input := flags.String("input", "", "backup file path")
+		manifestPath := flags.String("manifest", "", "manifest path (default input + .manifest.json)")
+		target := flags.String("target-url", env("RESTORE_DATABASE_URL", ""), "isolated target database URL")
+		if err := flags.Parse(os.Args[2:]); err != nil {
+			return err
+		}
+		report, err := backup.Restore(ctx, *input, *manifestPath, *target)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(report, "", "  ")
+		fmt.Println(string(raw))
+		return nil
 	case "worker":
 		prices, err := model.LoadPrices(os.Getenv("MODEL_PRICE_FILE"))
 		if err != nil {
 			return err
 		}
 		name := env("DEEPSEEK_MODEL", "deepseek-flash")
+		_, _ = db.Exec(`UPDATE provider SET model=$1 WHERE id='deepseek' AND revision=1 AND model<>$1`, name)
 		rss := collector.New()
 		engine := collector.NewEngineWithClient(rss.Client)
 		engine.GitHubTokenFile = os.Getenv("GITHUB_TOKEN_FILE")
-		worker := &jobs.Worker{DB: db, RSS: rss, Engine: engine, Search: search.NewRegistryFromEnv(), Gateway: &model.Gateway{DB: db, Client: model.NewDeepSeek(os.Getenv("DEEPSEEK_API_KEY_FILE"), name), Model: name, Prices: prices, Slots: make(chan struct{}, 2)}}
+		worker := &jobs.Worker{DB: db, RSS: rss, Engine: engine, Search: search.NewRegistryFromEnv(), Gateway: &model.Gateway{DB: db, Client: model.NewDeepSeek(os.Getenv("DEEPSEEK_API_KEY_FILE"), name), Model: name, Prices: prices, Slots: make(chan struct{}, 2), UseRoutes: true}}
 		log.Print("Worker started: 4 job slots, 15 second schedule polling")
 		worker.Run(ctx)
 		return nil
@@ -120,7 +151,7 @@ func run() error {
 			return server.Shutdown(shutdown)
 		}
 	default:
-		return errors.New("usage: radar api|worker|migrate|init-admin|reset-admin")
+		return errors.New("usage: radar api|worker|migrate|init-admin|reset-admin|backup|restore")
 	}
 }
 func migrate(db *sql.DB) error { return store.Migrate(db) }

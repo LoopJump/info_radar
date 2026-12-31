@@ -49,30 +49,70 @@ type Result struct {
 type DeepSeek struct {
 	KeyFile, Model string
 	client         *http.Client
+	baseURL        string
 	endpoint       string
 }
 
 func NewDeepSeek(keyFile, model string) *DeepSeek {
+	return NewOpenAICompatible(keyFile, model, "")
+}
+
+func NewOpenAICompatible(keyFile, model, baseURL string) *DeepSeek {
 	if model == "" {
 		model = "deepseek-flash"
 	}
-	return &DeepSeek{KeyFile: keyFile, Model: model, endpoint: "https://api.deepseek.com/chat/completions", client: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://api.deepseek.com"
+	}
+	return &DeepSeek{KeyFile: keyFile, Model: model, baseURL: baseURL, endpoint: baseURL + "/chat/completions", client: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+func (d *DeepSeek) credential() (string, error) {
+	if d.KeyFile == "" {
+		return "", ErrNotConfigured
+	}
+	key, err := os.ReadFile(d.KeyFile)
+	if err != nil {
+		return "", ErrNotConfigured
+	}
+	token := strings.TrimSpace(string(key))
+	if token == "" {
+		return "", ErrNotConfigured
+	}
+	return token, nil
+}
+
+// Probe performs a lightweight authenticated request without generating tokens.
+func (d *DeepSeek) Probe(ctx context.Context) error {
+	token, err := d.credential()
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.baseURL+"/models", nil)
+	if err != nil {
+		return errors.New("invalid model endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return errors.New("model probe failed")
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("model probe HTTP status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // Complete performs exactly one request. The caller owns attempt recording and retries.
 // Returned errors deliberately exclude credentials, input text and provider response bodies.
 func (d *DeepSeek) Complete(ctx context.Context, instruction string, data any) (Result, error) {
 	var result Result
-	if d.KeyFile == "" {
-		return result, ErrNotConfigured
-	}
-	key, err := os.ReadFile(d.KeyFile)
+	token, err := d.credential()
 	if err != nil {
-		return result, ErrNotConfigured
-	}
-	token := strings.TrimSpace(string(key))
-	if token == "" {
-		return result, ErrNotConfigured
+		return result, err
 	}
 	input, err := json.Marshal(data)
 	if err != nil {

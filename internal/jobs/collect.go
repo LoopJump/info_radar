@@ -10,6 +10,8 @@ import (
 	"info-radar/internal/model"
 	"info-radar/internal/personal"
 	"info-radar/internal/ranking"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -73,11 +75,12 @@ func (w *Worker) loadTopic(ctx context.Context, id string) (topicInfo, error) {
 func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
 	var params struct {
 		Subscription string `json:"subscription_id"`
+		SourceID     string `json:"source_id"`
 	}
 	if json.Unmarshal(r.Params, &params) != nil {
 		return nil, errors.New("invalid_task")
 	}
-	subs, err := w.loadSubscriptions(ctx, r.Topic, params.Subscription, "")
+	subs, err := w.loadSubscriptions(ctx, r.Topic, params.Subscription, params.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +95,7 @@ func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		started := time.Now()
 		ready, sourceErr := w.source(ctx, r, s, topic)
 		totalReady += ready
 		status := "succeeded"
@@ -106,7 +110,11 @@ func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
 				retryDelay = advised.RetryAfter()
 			}
 		}
-		if err := w.saveStep(ctx, r, s, status, ready, errorCode, true); err != nil {
+		diag := map[string]any{"connector": s.Connector, "url": sanitizeSourceURL(s.URL), "rule_version": s.RuleVersion, "initialized": s.Initialized, "origin": "subscription"}
+		if sourceErr != nil {
+			diag["error"] = sourceErr.Error()
+		}
+		if err := w.saveStep(ctx, r, s, status, ready, errorCode, time.Since(started), diag, true); err != nil {
 			return nil, err
 		}
 	}
@@ -117,7 +125,17 @@ func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
 	return result, nil
 }
 
-func (w *Worker) saveStep(ctx context.Context, r Run, s subscription, status string, count int, errorCode any, updateSource bool) error {
+func sanitizeSourceURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func (w *Worker) saveStep(ctx context.Context, r Run, s subscription, status string, count int, errorCode any, duration time.Duration, diagnostics map[string]any, updateSource bool) error {
 	tx, err := w.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return errors.New("step_save_failed")
@@ -126,7 +144,8 @@ func (w *Worker) saveStep(ctx context.Context, r Run, s subscription, status str
 	if err := Fence(ctx, tx, r); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO run_step(run_id,source_id,status,count,error_code) VALUES($1,$2,$3,$4,$5)`, r.ID, s.Source, status, count, errorCode); err != nil {
+	diagRaw, _ := json.Marshal(diagnostics)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO run_step(run_id,source_id,status,count,error_code,duration_ms,diagnostics) VALUES($1,$2,$3,$4,$5,$6,$7)`, r.ID, s.Source, status, count, errorCode, duration.Milliseconds(), string(diagRaw)); err != nil {
 		return errors.New("step_save_failed")
 	}
 	if updateSource {
@@ -176,6 +195,15 @@ func (w *Worker) repairWeb(ctx context.Context, s subscription) (json.RawMessage
 		return nil, errors.New("rule_repair_failed")
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO source_rule(source_id,version,rules,validation,active) VALUES($1,$2,$3,$4,true)`, s.Source, s.RuleVersion+1, string(raw), string(valRaw)); err != nil {
+		return nil, errors.New("rule_repair_failed")
+	}
+	beforeRaw, _ := json.Marshal(oldRules)
+	afterRaw, _ := json.Marshal(newRules)
+	diff, _ := json.Marshal(map[string]any{"before": map[string]any{"rules": json.RawMessage(beforeRaw)}, "after": map[string]any{"rules": json.RawMessage(afterRaw)}})
+	if _, err := tx.ExecContext(ctx, `INSERT INTO change_log(target,actor,before_version,after_version,diff,validation) VALUES($1,'system',$2,$3,$4,$5)`, "source_rule/"+s.Source, strconv.Itoa(s.RuleVersion), strconv.Itoa(s.RuleVersion+1), string(diff), string(valRaw)); err != nil {
+		return nil, errors.New("rule_repair_failed")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE config_state SET version=version+1,updated_at=now()`); err != nil {
 		return nil, errors.New("rule_repair_failed")
 	}
 	if err := tx.Commit(); err != nil {
@@ -351,6 +379,7 @@ func (w *Worker) backfill(ctx context.Context, r Run) (any, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		started := time.Now()
 		ready, sourceErr := w.backfillSource(ctx, r, s, topic, params.Range.Start, params.Range.End)
 		processed += ready
 		status := "succeeded"
@@ -365,7 +394,11 @@ func (w *Worker) backfill(ctx context.Context, r Run) (any, error) {
 				retryDelay = advised.RetryAfter()
 			}
 		}
-		if err := w.saveStep(ctx, r, s, status, ready, errorCode, false); err != nil {
+		diag := map[string]any{"connector": s.Connector, "url": sanitizeSourceURL(s.URL), "rule_version": s.RuleVersion, "initialized": s.Initialized, "origin": "backfill", "range_start": params.Range.Start, "range_end": params.Range.End}
+		if sourceErr != nil {
+			diag["error"] = sourceErr.Error()
+		}
+		if err := w.saveStep(ctx, r, s, status, ready, errorCode, time.Since(started), diag, false); err != nil {
 			return nil, err
 		}
 	}
