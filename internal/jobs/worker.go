@@ -208,6 +208,8 @@ func (w *Worker) Execute(parent context.Context, r Run) {
 		result, err = w.runSearch(ctx, r, false)
 	case "discovery":
 		result, err = w.runSearch(ctx, r, true)
+	case "deep_analysis":
+		result, err = w.deepAnalysis(ctx, r)
 	default:
 		err = errors.New("unsupported_task")
 	}

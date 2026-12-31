@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/lib/pq"
+	"info-radar/internal/personal"
 	"math"
 	"net/http"
 	"strings"
@@ -378,6 +379,11 @@ func (s *Server) editTopic(w http.ResponseWriter, r *http.Request, id string) er
 			discoveryEnabled = *in.DiscoveryEnabled
 		}
 		if _, err := tx.ExecContext(r.Context(), `UPDATE schedule SET interval_minutes=$1,enabled=$2,next_run_at=now()+($1::integer * interval '1 minute'),revision=revision+1 WHERE topic_id=$3 AND kind='discovery'`, interval, discoveryEnabled, id); err != nil {
+			return err
+		}
+	}
+	if in.Weights != nil {
+		if err := personal.RescoreAll(r.Context(), tx); err != nil {
 			return err
 		}
 	}

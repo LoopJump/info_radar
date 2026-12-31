@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestOpenAPIMatchesM2Routes(t *testing.T) {
+func TestOpenAPIMatchesM3Routes(t *testing.T) {
 	raw, err := os.ReadFile("../../design/contracts/openapi.json")
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +56,13 @@ func TestOpenAPIMatchesM2Routes(t *testing.T) {
 		"/source-candidates/{id}/subscribe": {"post"},
 		"/schedules/preview":                {"post"},
 		"/search":                           {"get"},
+		"/articles/{id}/analysis":           {"post"},
+		"/feedback":                         {"post"},
+		"/feedback/{id}/revoke":             {"post"},
+		"/preferences":                      {"get", "patch"},
+		"/preferences/rebuild":              {"post"},
+		"/preferences/reset":                {"post"},
+		"/preferences/rollback":             {"post"},
 	}
 	if len(doc.Paths) != len(expected) {
 		t.Fatalf("openapi paths=%d want=%d", len(doc.Paths), len(expected))

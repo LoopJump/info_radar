@@ -33,6 +33,14 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) error {
 	if saved != "" && saved != "true" && saved != "false" {
 		return fail(422, "收藏条件无效")
 	}
+	liked := q.Get("liked")
+	if liked != "" && liked != "true" && liked != "false" {
+		return fail(422, "liked 参数无效")
+	}
+	disliked := q.Get("disliked")
+	if disliked != "" && disliked != "true" && disliked != "false" {
+		return fail(422, "disliked 参数无效")
+	}
 	sort := q.Get("sort")
 	if sort != "" && sort != "score_desc" && sort != "time_desc" {
 		return fail(422, "排序无效")
@@ -89,7 +97,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) error {
 	offset := 0
 	if cursor == "" {
 		args := []any{}
-		conditions := []string{"ta.visibility='visible'"}
+		conditions := []string{"ta.visibility='visible'", "a.merged_into IS NULL"}
 		add := func(cond string, v any) {
 			args = append(args, v)
 			conditions = append(conditions, strings.Replace(cond, "?", "$"+strconv.Itoa(len(args)), 1))
@@ -98,7 +106,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) error {
 			add("ta.topic_id::text=?", topic)
 		}
 		if q.Get("q") != "" {
-			add("strpos(lower(a.title_original||' '||coalesce(a.title_zh,'')||' '||coalesce(a.summary_zh,'')||' '||coalesce(a.analysis::text,'')||' '||array_to_string(a.authors,' ')||' '||coalesce((SELECT string_agg(s2.canonical_url,' ') FROM occurrence o2 JOIN source s2 ON s2.id=o2.source_id WHERE o2.article_id=a.id),'')),lower(?))>0", q.Get("q"))
+			add("strpos(lower(a.title_original||' '||coalesce(a.title_zh,'')||' '||coalesce(a.summary_zh,'')||' '||coalesce(a.analysis::text,'')||' '||array_to_string(a.authors,' ')||' '||coalesce((SELECT string_agg(s2.canonical_url,' ') FROM occurrence o2 JOIN source s2 ON s2.id=o2.source_id WHERE o2.article_id=a.id),'')||' '||coalesce((SELECT e2.title||' '||e2.summary FROM event_article ea2 JOIN event e2 ON e2.id=ea2.event_id WHERE ea2.article_id=a.id),'')),lower(?))>0", q.Get("q"))
 		}
 		if q.Get("label") != "" {
 			add("EXISTS(SELECT 1 FROM jsonb_array_elements_text(coalesce(a.analysis->'labels','[]'::jsonb)) l WHERE lower(l)=lower(?))", q.Get("label"))
@@ -116,6 +124,19 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) error {
 			conditions = append(conditions, "rs.saved_at IS NOT NULL")
 		} else if saved == "false" {
 			conditions = append(conditions, "rs.saved_at IS NULL")
+		}
+		feedbackCondition := func(action string) string {
+			return "EXISTS(SELECT 1 FROM feedback f WHERE f.article_id=a.id AND f.action='" + action + "' AND NOT EXISTS (SELECT 1 FROM feedback r WHERE r.action='revoke' AND r.revokes_id=f.id))"
+		}
+		if liked == "true" {
+			conditions = append(conditions, feedbackCondition("like"))
+		} else if liked == "false" {
+			conditions = append(conditions, "NOT "+feedbackCondition("like"))
+		}
+		if disliked == "true" {
+			conditions = append(conditions, feedbackCondition("dislike"))
+		} else if disliked == "false" {
+			conditions = append(conditions, "NOT "+feedbackCondition("dislike"))
 		}
 		if origin := q.Get("origin"); origin != "" {
 			add("ta.origin=?", origin)
@@ -142,12 +163,16 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) error {
 		}
 		query := `SELECT row_to_json(card) FROM (
  SELECT DISTINCT ON (a.id) a.id AS article_id,a.title_original,a.title_zh,a.summary_zh,a.canonical_url,a.published_at,a.first_seen_at,
- ta.first_ready_at,ta.origin,ta.rank_score AS score,ta.explanation,ta.scores,ta.score_version,ta.topic_id AS score_topic_id,
+ ta.first_ready_at,ta.origin,ta.rank_score AS score,ta.explanation,ta.scores,ta.score_detail,ta.score_version,ta.exploration,ta.topic_id AS score_topic_id,
  a.analysis,coalesce(a.analysis->'labels','[]'::jsonb) AS labels,
  (SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name) ORDER BY t.id) FROM topic_article tt JOIN topic t ON t.id=tt.topic_id WHERE tt.article_id=a.id AND tt.visibility='visible') AS topics,
  (SELECT coalesce(jsonb_agg(DISTINCT jsonb_build_object('id',s.id,'url',s.canonical_url)),'[]'::jsonb) FROM occurrence o JOIN source s ON s.id=o.source_id WHERE o.article_id=a.id) AS sources,
- coalesce(rs.state,'unseen') AS state,(rs.saved_at IS NOT NULL) AS saved,coalesce(rs.revision,0) AS revision
+ coalesce(rs.state,'unseen') AS state,(rs.saved_at IS NOT NULL) AS saved,coalesce(rs.revision,0) AS revision,
+ ea.event_id AS event_id,e.title AS event_title,ea.role AS event_role,ea.delta_note AS event_delta,
+ coalesce((SELECT jsonb_agg(jsonb_build_object('article_id',ra.id,'title_zh',ra.title_zh,'title_original',ra.title_original,'role',rea.role,'delta_note',rea.delta_note) ORDER BY rea.created_at) FROM event_article rea JOIN article ra ON ra.id=rea.article_id WHERE rea.event_id=ea.event_id AND rea.article_id<>a.id AND rea.role<>'duplicate' AND ra.merged_into IS NULL),'[]'::jsonb) AS related,
+ coalesce((SELECT jsonb_agg(jsonb_build_object('id',f.id,'scope',f.scope,'action',f.action,'reason',f.reason) ORDER BY f.occurred_at) FROM feedback f WHERE f.article_id=a.id AND f.action IN ('like','dislike') AND NOT EXISTS (SELECT 1 FROM feedback r WHERE r.action='revoke' AND r.revokes_id=f.id)),'[]'::jsonb) AS feedback
  FROM article a JOIN topic_article ta ON ta.article_id=a.id LEFT JOIN reading_state rs ON rs.article_id=a.id
+ LEFT JOIN event_article ea ON ea.article_id=a.id LEFT JOIN event e ON e.id=ea.event_id
  WHERE ` + strings.Join(conditions, " AND ") + `
  ORDER BY a.id,ta.rank_score DESC,ta.topic_id
 ) card ORDER BY ` + order

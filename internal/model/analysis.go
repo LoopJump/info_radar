@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"info-radar/internal/ranking"
 	"io"
 	"math"
 	"strings"
@@ -25,6 +26,20 @@ type Relevance struct {
 	Score      *float64 `json:"relevance"`
 	Reason     string   `json:"reason"`
 	Confidence *float64 `json:"confidence"`
+}
+type EventComparison struct {
+	Relation    string `json:"relation"`
+	CandidateID string `json:"candidate_id"`
+	Delta       string `json:"delta"`
+}
+type DeepAnalysis struct {
+	Background   string   `json:"background"`
+	Method       string   `json:"method"`
+	Evidence     string   `json:"evidence"`
+	Limitations  string   `json:"limitations"`
+	Related      []string `json:"related"`
+	EvidenceRefs []int    `json:"evidence_refs"`
+	Basis        string   `json:"basis"`
 }
 
 func strict(raw []byte, out any) error {
@@ -75,29 +90,79 @@ func ValidateDraft(raw json.RawMessage) error {
 	return nil
 }
 
+func ValidateEvent(raw json.RawMessage, allowed map[string]bool) error {
+	var e EventComparison
+	if strict(raw, &e) != nil {
+		return errors.New("invalid_fields")
+	}
+	if e.Relation != "duplicate" && e.Relation != "related" && e.Relation != "independent" {
+		return errors.New("invalid_event_relation")
+	}
+	if strings.TrimSpace(e.Delta) == "" || utf8.RuneCountInString(e.Delta) > 1000 {
+		return errors.New("invalid_event_delta")
+	}
+	if e.Relation == "independent" {
+		if e.CandidateID != "" && !allowed[e.CandidateID] {
+			return errors.New("invalid_event_candidate")
+		}
+		return nil
+	}
+	if e.CandidateID == "" || !allowed[e.CandidateID] {
+		return errors.New("invalid_event_candidate")
+	}
+	return nil
+}
+
+func ValidateDeepAnalysis(raw json.RawMessage, allowedFragments map[int]bool) error {
+	var d DeepAnalysis
+	if strict(raw, &d) != nil {
+		return errors.New("invalid_fields")
+	}
+	for _, s := range []string{d.Background, d.Method, d.Evidence, d.Limitations} {
+		if strings.TrimSpace(s) == "" || utf8.RuneCountInString(s) > 3000 {
+			return errors.New("invalid_deep_analysis")
+		}
+	}
+	if d.Related == nil || len(d.Related) > 20 {
+		return errors.New("invalid_deep_related")
+	}
+	for _, s := range d.Related {
+		if strings.TrimSpace(s) == "" || utf8.RuneCountInString(s) > 500 {
+			return errors.New("invalid_deep_related")
+		}
+	}
+	if len(d.EvidenceRefs) == 0 || len(d.EvidenceRefs) > 10 {
+		return errors.New("invalid_deep_evidence")
+	}
+	for _, id := range d.EvidenceRefs {
+		if !allowedFragments[id] {
+			return errors.New("invalid_deep_evidence")
+		}
+	}
+	if d.Basis != "full" && d.Basis != "abstract" {
+		return errors.New("invalid_deep_basis")
+	}
+	return nil
+}
+
 const AnalysisPrompt = `依据标题和编号文本片段，返回 JSON：title_zh（中文标题），summary_zh（最多1200字中文摘要），labels（非空去重字符串数组），importance和quality（0到100数值），reason（重要性及质量依据），evidence（固定[1]），basis（固定"abstract"）。这些只是 RSS 摘要片段，不能宣称阅读了全文，不得推断片段外的事实。不要增加字段。`
 const RelevancePrompt = `对照主题及显式排除项，返回 JSON：relevance（0到100），reason（证据理由），confidence（0到1）。直接命中约90，相邻领域约60，仅提及约30，明显无关约10。不得增加字段。`
+const EventPrompt = `事件比较：比较新文章与候选文章的主体、行为、时间和独立证据。只返回 JSON：relation（duplicate、related 或 independent），candidate_id（必须来自候选文章编号；新事件或无法归类时为空字符串），delta（增量说明，说明新增事实或差异）。duplicate 表示同一事件的重复转载，related 表示同一事件的相关报道，independent 表示独立观点或新事件。不得自创候选编号，不得增加字段。`
+const DeepAnalysisPrompt = `深度分析：依据标题、已有中文摘要和编号原文片段，返回 JSON：background（问题背景），method（方法），evidence（证据与实验条件），limitations（局限），related（相关条目字符串数组），evidence_refs（引用片段编号数组），basis（原文充分时为 full，否则为 abstract）。无实验数据时明确写明未提供。不得增加字段。`
 
 func Rank(a Analysis, r Relevance, published *time.Time, now time.Time) (float64, map[string]any) {
-	scores := map[string]any{"relevance": *r.Score, "interest": nil, "importance": *a.Importance, "quality": *a.Quality, "novelty": nil, "freshness": nil}
-	sum := *r.Score*25 + *a.Importance*15 + *a.Quality*10
-	weight := 50.0
-	if published != nil && !published.After(now) {
-		half := 7 * 24.0
-		for _, l := range a.Labels {
-			ll := strings.ToLower(l)
-			if strings.Contains(ll, "paper") || strings.Contains(l, "论文") {
-				half = 30 * 24
-				break
-			}
-			if strings.Contains(ll, "news") || strings.Contains(l, "新闻") {
-				half = 2 * 24
-			}
-		}
-		fresh := 100 * math.Pow(2, -now.Sub(*published).Hours()/half)
-		scores["freshness"] = fresh
-		sum += fresh * 10
-		weight += 10
+	fresh := ranking.Freshness(published, a.Labels, now)
+	res, ok := ranking.Compute(ranking.Input{Relevance: r.Score, Importance: a.Importance, Quality: a.Quality, Freshness: fresh})
+	if !ok {
+		return 0, map[string]any{}
 	}
-	return sum / weight, scores
+	dims := map[string]any{}
+	for _, dim := range ranking.Dimensions {
+		if v := res.Scores[dim]; v != nil {
+			dims[dim] = *v
+		} else {
+			dims[dim] = nil
+		}
+	}
+	return res.Score, dims
 }

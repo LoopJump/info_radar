@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Info Radar M2 API",
-    "version": "0.4.0",
-    "description": "M2 来源与发现接口：在 M1 基础上增加静态网页、arXiv、学术目录、GitHub、Hacker News 试采，声明式规则预览/修复/回滚，来源发现候选，主动搜索路由与多轮，回溯任务，历史检索与过滤恢复。"
+    "title": "Info Radar M3 API",
+    "version": "0.5.0",
+    "description": "M3 个性化阅读接口：在 M2 基础上增加事件关联、可解释六维评分、反馈与撤销、兴趣画像版本/重置/回滚、按需深度分析、组合检索与过滤恢复。"
   },
   "servers": [
     {
@@ -1054,6 +1054,338 @@
           }
         }
       }
+    },
+    "/articles/{id}/analysis": {
+      "post": {
+        "operationId": "requestDeepAnalysis",
+        "summary": "请求按需深度分析",
+        "responses": {
+          "202": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeepAnalysisRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feedback": {
+      "post": {
+        "operationId": "createFeedback",
+        "summary": "提交赞/踩反馈（可指定主题作用域）",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feedback/{id}/revoke": {
+      "post": {
+        "operationId": "revokeFeedback",
+        "summary": "撤销有效反馈",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientEvent"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/preferences": {
+      "get": {
+        "operationId": "getPreferences",
+        "summary": "读取全局或主题画像、生效层与历史版本",
+        "parameters": [
+          {
+            "name": "topic_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updatePreferences",
+        "summary": "编辑显式画像（If-Match 为当前显式版本）",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePreferences"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/preferences/rebuild": {
+      "post": {
+        "operationId": "rebuildPreferences",
+        "summary": "按有效反馈重新计算学习画像并重算排序",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceScope"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/preferences/reset": {
+      "post": {
+        "operationId": "resetPreferences",
+        "summary": "重置指定画像层",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceReset"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/preferences/rollback": {
+      "post": {
+        "operationId": "rollbackPreferences",
+        "summary": "回滚到历史画像版本",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceRollback"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2088,6 +2420,41 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "score_detail": {
+            "type": "object"
+          },
+          "exploration": {
+            "type": "boolean"
+          },
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "event_title": {
+            "type": "string",
+            "nullable": true
+          },
+          "event_role": {
+            "type": "string",
+            "nullable": true
+          },
+          "event_delta": {
+            "type": "string",
+            "nullable": true
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "feedback": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feedback"
+            }
           }
         },
         "additionalProperties": false,
@@ -2112,7 +2479,9 @@
           "sources",
           "state",
           "saved",
-          "revision"
+          "revision",
+          "score_detail",
+          "exploration"
         ]
       },
       "Feed": {
@@ -2191,6 +2560,59 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "topic_scores": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "event": {
+            "type": "object",
+            "nullable": true
+          },
+          "feedback": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feedback"
+            }
+          },
+          "deep_analysis": {
+            "type": "object",
+            "nullable": true
           }
         },
         "additionalProperties": false,
@@ -2221,6 +2643,9 @@
             "type": "boolean"
           },
           "manual": {
+            "type": "boolean"
+          },
+          "opened": {
             "type": "boolean"
           }
         },
@@ -2548,6 +2973,336 @@
           "next_cursor",
           "as_of"
         ]
+      },
+      "Feedback": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "like",
+              "dislike"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "FeedbackRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "article_id",
+          "action"
+        ],
+        "properties": {
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "like",
+              "dislike"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "",
+              "too_shallow",
+              "disliked_source",
+              "duplicate",
+              "known",
+              "irrelevant",
+              "other"
+            ]
+          },
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "client_event_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ClientEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "client_event_id": {
+            "type": "string"
+          }
+        }
+      },
+      "FeedbackResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revoked_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PreferenceValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "types": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "depths": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "sources": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "PreferenceVersion": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "learned"
+            ]
+          },
+          "version": {
+            "type": "integer"
+          },
+          "values": {
+            "$ref": "#/components/schemas/PreferenceValues"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "input_cutoff": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "config_version": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Preferences": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "topic_id": {
+            "type": "string"
+          },
+          "explicit": {
+            "$ref": "#/components/schemas/PreferenceVersion",
+            "nullable": true
+          },
+          "learned": {
+            "$ref": "#/components/schemas/PreferenceVersion",
+            "nullable": true
+          },
+          "effective": {
+            "$ref": "#/components/schemas/PreferenceValues"
+          },
+          "layers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreferenceVersion"
+            }
+          },
+          "reset_at": {
+            "type": "object"
+          }
+        }
+      },
+      "UpdatePreferences": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "values"
+        ],
+        "properties": {
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "values": {
+            "$ref": "#/components/schemas/PreferenceValues"
+          }
+        }
+      },
+      "PreferenceScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PreferenceReset": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "learned"
+            ]
+          }
+        }
+      },
+      "PreferenceRollback": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "version"
+        ],
+        "properties": {
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "learned"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "DeepAnalysisRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "DeepAnalysis": {
+        "type": "object",
+        "properties": {
+          "background": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "limitations": {
+            "type": "string"
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "full",
+              "abstract"
+            ]
+          }
+        }
       }
     }
   }

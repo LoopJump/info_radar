@@ -12,7 +12,7 @@ import (
 func (s *Server) route(w http.ResponseWriter, r *http.Request) error {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/")
 	parts := strings.Split(path, "/")
-	if len(parts) > 1 && parts[0] != "sources" && path != "schedules/preview" && !validID(parts[1]) {
+	if len(parts) > 1 && parts[0] != "sources" && parts[0] != "preferences" && path != "schedules/preview" && !validID(parts[1]) {
 		return fail(422, "资源 ID 无效")
 	}
 	switch {
@@ -76,6 +76,22 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) error {
 		return s.article(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "articles" && parts[2] == "state" && r.Method == "PATCH":
 		return s.readState(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "articles" && parts[2] == "analysis" && r.Method == "POST":
+		return s.requestDeepAnalysis(w, r, parts[1])
+	case path == "feedback" && r.Method == "POST":
+		return s.createFeedback(w, r)
+	case len(parts) == 3 && parts[0] == "feedback" && parts[2] == "revoke" && r.Method == "POST":
+		return s.revokeFeedback(w, r, parts[1])
+	case path == "preferences" && r.Method == "GET":
+		return s.getPreferences(w, r)
+	case path == "preferences" && r.Method == "PATCH":
+		return s.patchPreferences(w, r)
+	case path == "preferences/rebuild" && r.Method == "POST":
+		return s.rebuildPreferences(w, r)
+	case path == "preferences/reset" && r.Method == "POST":
+		return s.resetPreferences(w, r)
+	case path == "preferences/rollback" && r.Method == "POST":
+		return s.rollbackPreferences(w, r)
 	case path == "usage" && r.Method == "GET":
 		return s.usage(w, r)
 	case path == "providers" && r.Method == "GET":

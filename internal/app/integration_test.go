@@ -28,6 +28,10 @@ type fakeModel struct {
 	planIndex       int
 	relevanceScores []float64
 	relevanceIndex  int
+	eventResponses  []string
+	eventIndex      int
+	eventFn         func(any) string
+	deepResponse    string
 }
 
 func (f *fakeModel) Complete(ctx context.Context, instruction string, input any) (model.Result, error) {
@@ -57,6 +61,23 @@ func (f *fakeModel) Complete(ctx context.Context, instruction string, input any)
 			f.relevanceIndex++
 		}
 		content = fmt.Sprintf(`{"relevance":%v,"reason":"符合数据库主题","confidence":0.95}`, score)
+	} else if strings.Contains(instruction, "事件比较") {
+		content = `{"relation":"independent","candidate_id":"","delta":"独立事件"}`
+		if f.eventFn != nil {
+			content = f.eventFn(input)
+		} else if len(f.eventResponses) > 0 {
+			idx := f.eventIndex
+			if idx >= len(f.eventResponses) {
+				idx = len(f.eventResponses) - 1
+			}
+			content = f.eventResponses[idx]
+			f.eventIndex++
+		}
+	} else if strings.Contains(instruction, "深度分析") {
+		content = `{"background":"问题背景","method":"方法说明","evidence":"证据说明","limitations":"局限说明","related":["相关条目"],"evidence_refs":[1],"basis":"full"}`
+		if f.deepResponse != "" {
+			content = f.deepResponse
+		}
 	} else if strings.Contains(instruction, "interests") {
 		content = `{"interests":["Database"],"exclude":[],"questions":[]}`
 	}
@@ -182,13 +203,13 @@ func TestM1EndToEnd(t *testing.T) {
 	h.call("GET", "/feed?limit=1&saved=true&cursor="+feed["next_cursor"].(string), nil, 409)
 	h.call("POST", "/runs", map[string]string{"kind": "subscription", "topic_id": id}, 202)
 	execute(t, w)
-	if fake.calls != 4 {
-		t.Fatalf("duplicate calls=%d want=4", fake.calls)
+	if fake.calls != 5 {
+		t.Fatalf("duplicate calls=%d want=5", fake.calls)
 	}
 	topic2 := h.call("POST", "/topics", map[string]string{"name": "Database Two"}, 201)
 	h.call("POST", "/topics/"+topic2["id"].(string)+"/subscriptions", map[string]any{"preview_id": preview["preview_id"]}, 201)
 	execute(t, w)
-	if fake.calls != 6 {
+	if fake.calls != 7 {
 		t.Fatalf("shared analysis repeated: calls=%d", fake.calls)
 	}
 	saved := h.call("GET", "/feed?saved=true", nil, 200)
@@ -196,7 +217,7 @@ func TestM1EndToEnd(t *testing.T) {
 		t.Fatal("cross-topic feed duplicates", saved)
 	}
 	usage := h.call("GET", "/usage", nil, 200)
-	if len(usage["items"].([]any)) != 6 {
+	if len(usage["items"].([]any)) != 7 {
 		t.Fatal("usage calls mismatch")
 	}
 	var articles, occurrences int

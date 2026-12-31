@@ -1,37 +1,150 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {api,APIError,Card,Feed,Topic} from './api';
+import {api,APIError,ArticleDetail,Card,Feedback,Feed,Preferences,Topic} from './api';
 import './style.css';
 
 const time=(s?:string|null)=>s?new Date(s).toLocaleString('zh-CN',{hour12:false}):'未知';
-const labels:Record<string,string>={unseen:'未见',seen:'已浏览',read:'已读',queued:'等待执行',running:'执行中',succeeded:'成功',partial:'部分失败',failed:'失败',cancelled:'已取消',pending:'处理中',unknown:'用量未知',invalid_output:'输出校验失败'};
+const labels:Record<string,string>={unseen:'未见',seen:'已浏览',read:'已读',queued:'等待执行',running:'执行中',succeeded:'成功',partial:'部分失败',failed:'失败',cancelled:'已取消',pending:'处理中',unknown:'用量未知',invalid_output:'输出校验失败',unavailable:'原文不可用'};
 const dims:Record<string,string>={relevance:'相关性',interest:'兴趣',importance:'重要性',quality:'质量',novelty:'新颖性',freshness:'时效性'};
-const runKinds:Record<string,string>={topic_draft:'AI 主题草稿',subscription:'订阅采集',search:'主动搜索',discovery:'来源发现',backfill:'历史回溯'};
+const reasonLabels:Record<string,string>={too_shallow:'太浅',disliked_source:'不喜欢来源',duplicate:'重复',known:'已知',irrelevant:'无关',other:'其他'};
+const roleLabels:Record<string,string>={primary:'主条目',duplicate:'重复转载',related:'相关报道',independent:'独立观点'};
+const runKinds:Record<string,string>={topic_draft:'AI 主题草稿',subscription:'订阅采集',search:'主动搜索',discovery:'来源发现',backfill:'历史回溯',deep_analysis:'按需深度分析'};
 const scheduleKinds:Record<string,string>={subscription:'订阅采集',search:'主动搜索',discovery:'来源发现'};
+const groupLabels:Record<string,string>={tags:'标签',types:'类型',depths:'深度',sources:'来源'};
+const defaultWeights:Record<string,number>={relevance:25,interest:30,importance:15,quality:10,novelty:10,freshness:10};
 const connectors=[['rss','RSS / Atom'],['web','静态网页'],['arxiv','arXiv'],['academic','学术目录（DBLP / VLDB / SIGMOD）'],['github','GitHub'],['hackernews','Hacker News']];
 const toLocalInput=(d:Date)=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
 
-type SearchForm={q:string;topic_id:string;label:string;author:string;source_id:string;state:string;saved:string;origin:string;from:string;to:string;min_score:string;max_score:string;sort:string};
-const emptySearch:SearchForm={q:'',topic_id:'',label:'',author:'',source_id:'',state:'',saved:'',origin:'',from:'',to:'',min_score:'',max_score:'',sort:'score_desc'};
+type SearchForm={q:string;topic_id:string;label:string;author:string;source_id:string;state:string;saved:string;liked:string;disliked:string;origin:string;from:string;to:string;min_score:string;max_score:string;sort:string};
+const emptySearch:SearchForm={q:'',topic_id:'',label:'',author:'',source_id:'',state:'',saved:'',liked:'',disliked:'',origin:'',from:'',to:'',min_score:'',max_score:'',sort:'score_desc'};
 
-function ArticleCard({card,opened,onToggle,onState,offline,trackSeen}:{card:Card;opened:string|null;onToggle:(id:string)=>void;onState:(card:Card,patch:object)=>void;offline:boolean;trackSeen?:boolean}){
+const prefLines=(m?:Record<string,number>)=>m?Object.entries(m).map(([k,v])=>`${k}=${Number(v.toFixed(2))}`).join('\n'):'';
+const prefSummary=(v?:{tags?:Record<string,number>;types?:Record<string,number>;depths?:Record<string,number>;sources?:Record<string,number>})=>{
+ if(!v)return '暂无证据';
+ const parts=Object.entries(groupLabels).map(([g,n])=>{const vals=v[g as keyof typeof v]||{};const keys=Object.keys(vals);return keys.length?`${n}：${keys.map(k=>`${k} ${Math.round(vals[k])}`).join('、')}`:''}).filter(Boolean);
+ return parts.length?parts.join('；'):'暂无证据';
+};
+function parsePrefLines(text:string):Record<string,number>{
+ const out:Record<string,number>={};
+ for(const raw of text.split('\n')){
+  const line=raw.trim(); if(!line)continue;
+  const idx=line.lastIndexOf('='); if(idx<=0)throw new Error('偏好格式应为 key=数值');
+  const key=line.slice(0,idx).trim(); const val=Number(line.slice(idx+1).trim());
+  if(!key||Number.isNaN(val)||val<0||val>100)throw new Error('偏好数值须在 0–100');
+  out[key]=val;
+ }
+ return out;
+}
+
+function ScoreExplanation({scores,detail,explanation,topicName,exploration,version}:{scores?:Record<string,number|null>;detail?:Card['score_detail'];explanation?:string;topicName?:string;exploration?:boolean;version?:string}){
+ return <div className="expanded-section"><h3>评分解释</h3>
+  {explanation&&<p>{explanation}</p>}
+  <div className="dimensions">{Object.entries(scores||{}).map(([k,v])=><span key={k}>{dims[k]||k}<strong>{v===null||v===undefined?'暂无依据':Math.round(v)}</strong></span>)}</div>
+  <p className="muted">归属主题：{topicName||'未知'} · 权重版本：{detail?.weight_version||version||'未知'}{exploration?' · 探索推荐':''}</p>
+  {detail?.missing&&detail.missing.length>0&&<p className="muted">缺失维度（不计入分母）：{detail.missing.map(k=>dims[k]||k).join('、')}</p>}
+  {detail?.relevance_reason&&<p className="muted">相关性理由：{detail.relevance_reason}</p>}
+  {detail?.novelty_note&&<p className="muted">{detail.novelty_note}</p>}
+  {detail?.fallback&&<p className="muted">{detail.fallback_reason||'有效维度权重为零，已回退到相关性'}</p>}
+  {detail?.weights&&<p className="muted">当前权重：{Object.entries(detail.weights).map(([k,v])=>`${dims[k]||k} ${v}`).join(' · ')}</p>}
+ </div>;
+}
+
+function DeepPanel({deep}:{deep?:ArticleDetail['deep_analysis']}){
+ if(!deep)return null;
+ if(deep.status==='succeeded'&&deep.result){
+  const r=deep.result;
+  return <div className="expanded-section"><h3>深度分析</h3>
+   {deep.limitation&&<p className="notice">{deep.limitation}</p>}
+   <p><strong>问题背景：</strong>{r.background}</p>
+   <p><strong>方法：</strong>{r.method}</p>
+   <p><strong>证据：</strong>{r.evidence}</p>
+   <p><strong>局限：</strong>{r.limitations}</p>
+   {Array.isArray(r.related)&&r.related.length>0&&<p><strong>相关条目：</strong>{r.related.join('；')}</p>}
+   <p className="muted">证据片段：{(r.evidence_refs||[]).join('、')} · 范围：{r.basis==='full'?'原文':'摘要'}</p>
+  </div>;
+ }
+ return <div className="expanded-section"><h3>深度分析</h3><p className="muted">{deep.error||deep.limitation||'暂无深度分析结果'}</p></div>;
+}
+
+function FeedbackControls({feedback,topicID,offline,onFeedback,showScope=true}:{feedback:Feedback[];topicID:string;offline:boolean;onFeedback:(action:'like'|'dislike'|'revoke',reason:string,targetTopic:string,active?:Feedback)=>void;showScope?:boolean}){
+ const [reason,setReason]=useState('');
+ const [mode,setMode]=useState<'topic'|'global'>('topic');
+ const targetTopic=mode==='topic'?topicID:'';
+ const scope=targetTopic?'topic/'+targetTopic:'global';
+ const active=feedback.find(f=>f.scope===scope);
+ return <>
+  <button className={active?.action==='like'?'selected':''} disabled={offline} onClick={()=>active?.action==='like'?onFeedback('revoke','',targetTopic,active):onFeedback('like','',targetTopic)}>赞</button>
+  <button className={active?.action==='dislike'?'selected':''} disabled={offline} onClick={()=>active?.action==='dislike'?onFeedback('revoke','',targetTopic,active):onFeedback('dislike',reason,targetTopic)}>踩</button>
+  <button disabled={offline||!active} onClick={()=>active&&onFeedback('revoke','',targetTopic,active)}>撤销</button>
+  {showScope&&<select aria-label="反馈范围" value={mode} onChange={e=>setMode(e.target.value as 'topic'|'global')}><option value="topic">反馈到当前主题</option><option value="global">反馈到全局</option></select>}
+  <select aria-label="点踩原因" value={reason} onChange={e=>setReason(e.target.value)}><option value="">原因（可选）</option>{Object.entries(reasonLabels).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select>
+ </>;
+}
+
+function ArticleCard({card,opened,onToggle,onState,onFeedback,onDeep,offline,trackSeen,defaultTopicID,detailVersion,readerMode}:{card:Card;opened:string|null;onToggle:(id:string)=>void;onState:(card:Card,patch:object)=>Promise<any>|void;onFeedback:(card:Card,action:'like'|'dislike'|'revoke',reason:string,topicID:string,active?:Feedback)=>void;onDeep:(card:Card)=>void;offline:boolean;trackSeen?:boolean;defaultTopicID?:string;detailVersion?:number;readerMode?:boolean}){
+ const [detail,setDetail]=useState<ArticleDetail|null>(null);
+ const feedbackTopic=defaultTopicID||card.score_topic_id||card.topics[0]?.id||'';
+ const topicName=card.topics.find(t=>t.id===card.score_topic_id)?.name||card.topics[0]?.name||'未知';
+ useEffect(()=>{if(opened!==card.article_id)return;let alive=true;api<ArticleDetail>('/articles/'+card.article_id).then(d=>{if(alive)setDetail(d)}).catch(()=>{});return()=>{alive=false}},[opened,card.article_id,detailVersion]);
  return <article className="card" data-article={trackSeen?card.article_id:undefined}>
-  <div className="card-heading"><span className="score">{Math.round(card.score)}</span><div><button className="article-title" onClick={()=>{onToggle(card.article_id);onState(card,{state:'read'})}}>{card.title_zh}</button><div className="original">{card.title_original}</div></div></div>
-  <div className="meta"><span>{card.topics.map(t=>t.name).join(' / ')}</span><span>{time(card.published_at)}</span><span>{labels[card.state]}</span>{card.origin==='backfill'&&<span className="tag">回溯</span>}{card.origin==='search'&&<span className="tag">搜索命中</span>}<span className="tag">摘要证据</span></div>
+  <div className="card-heading"><span className="score" title="评分">{Math.round(card.score)}</span><div><button className="article-title" onClick={()=>{onToggle(card.article_id);void onState(card,{state:'read'})}}>{card.title_zh}</button><div className="original">{card.title_original}</div></div></div>
+  <div className="meta"><span>{card.topics.map(t=>t.name).join(' / ')}</span><span>{time(card.published_at)}</span><span>{labels[card.state]}</span>{card.exploration&&<span className="tag">探索</span>}{card.origin==='backfill'&&<span className="tag">回溯</span>}{card.origin==='search'&&<span className="tag">搜索命中</span>}{card.event_id&&<span className="tag">{roleLabels[card.event_role||'']||'事件'}</span>}<span className="tag">摘要证据</span></div>
   <div className="tags">{card.labels.map(l=><span className="tag" key={l}>{l}</span>)}</div>
   <p className="summary">{card.summary_zh}</p>
-  {opened===card.article_id&&<div className="expanded"><h3>评分依据</h3><p>{card.explanation}</p><div className="dimensions">{Object.entries(card.scores||{}).map(([k,v])=><span key={k}>{dims[k]||k}<strong>{v===null?'暂无依据':Math.round(v)}</strong></span>)}</div><p className="muted">{card.analysis?.reason}</p><p className="muted">评分由有效维度归一计算；未评估兴趣和新颖性不计入分母。信息来源：{card.sources.map(s=>{try{return new URL(s.url).hostname}catch{return s.url}}).join('、')}</p></div>}
-  <div className="card-actions"><button aria-label={card.saved?'取消收藏':'收藏'} className={card.saved?'selected':''} disabled={offline} onClick={()=>void onState(card,{saved:!card.saved})}>{card.saved?'★ 已收藏':'☆ 收藏'}</button><button disabled={offline} onClick={()=>void onState(card,{state:card.state==='read'?'unseen':'read',manual:true})}>{card.state==='read'?'标为未见':'标为已读'}</button><span className="grow"/><a href={card.canonical_url} target="_blank" rel="noopener noreferrer" onClick={()=>void onState(card,{state:'read'})}>原文 ↗</a><button onClick={()=>{onToggle(card.article_id);void onState(card,{state:'read'})}}>{opened===card.article_id?'收起':'评分详情'}</button></div>
+  {opened===card.article_id&&<div className="expanded">
+   <ScoreExplanation scores={card.scores} detail={card.score_detail} explanation={card.explanation} topicName={topicName} exploration={card.exploration} version={card.score_version}/>
+   <div className="expanded-section"><h3>事件关联</h3>{card.event_id?<p>{card.event_title||'未命名事件'} · {roleLabels[card.event_role||'']||card.event_role}{card.event_delta?` · ${card.event_delta}`:''}</p>:<p className="muted">暂无关联事件</p>}{(card.related||[]).length>0&&<ul>{(card.related||[]).map(r=><li key={r.article_id}>{r.title_zh||r.title_original} <span className="tag">{roleLabels[r.role]||r.role}</span>{r.delta_note?` · ${r.delta_note}`:''}</li>)}</ul>}</div>
+   <p className="muted">信息来源：{card.sources.map(s=>{try{return new URL(s.url).hostname}catch{return s.url}}).join('、')}</p>
+   <DeepPanel deep={detail?.deep_analysis}/>
+  </div>}
+  <div className="card-actions">
+   <button aria-label={card.saved?'取消收藏':'收藏'} className={card.saved?'selected':''} disabled={offline} onClick={()=>void onState(card,{saved:!card.saved})}>{card.saved?'★ 已收藏':'☆ 收藏'}</button>
+   <button disabled={offline} onClick={()=>void onState(card,{state:card.state==='read'?'unseen':'read',manual:true})}>{card.state==='read'?'标为未见':'标为已读'}</button>
+   <FeedbackControls feedback={card.feedback||[]} topicID={feedbackTopic} offline={offline} onFeedback={(action,reason,targetTopic,active)=>onFeedback(card,action,reason,targetTopic,active)}/>
+   <button disabled={offline} onClick={()=>onDeep(card)}>深度分析</button>
+   <span className="grow"/>
+   <a href={card.canonical_url} target="_blank" rel="noopener noreferrer" onClick={()=>void onState(card,{state:'read',opened:true})}>原文 ↗</a>
+   {!readerMode&&<button onClick={()=>{onToggle(card.article_id);void onState(card,{state:'read'})}}>{opened===card.article_id?'收起':'评分详情'}</button>}
+  </div>
  </article>;
+}
+
+function ArticleReader({id,offline,detailVersion,onState,onFeedback,onDeep,onSelect}:{id:string|null;offline:boolean;detailVersion:number;onState:(card:Card,patch:object)=>Promise<any>|void;onFeedback:(card:Card,action:'like'|'dislike'|'revoke',reason:string,topicID:string,active?:Feedback)=>void;onDeep:(card:Card)=>void;onSelect:(id:string)=>void}){
+ const [detail,setDetail]=useState<ArticleDetail|null>(null);
+ useEffect(()=>{if(!id){setDetail(null);return}let alive=true;api<ArticleDetail>('/articles/'+id).then(d=>{if(alive)setDetail(d)}).catch(()=>{});return()=>{alive=false}},[id,detailVersion]);
+ if(!id)return <div className="panel reader-detail"><h2>阅读详情</h2><p className="muted">选择左侧文章查看评分解释、事件关联与深度分析。</p></div>;
+ if(!detail)return <div className="panel reader-detail">正在加载文章…</div>;
+ const primary=(detail.topic_scores||[])[0];
+ const topicID=detail.score_topic_id||detail.topics?.[0]?.id||'';
+ return <div className="panel reader-detail">
+  <div className="card-heading"><span className="score">{Math.round(primary?.score??detail.score??0)}</span><div><h2 className="reader-title">{detail.title_zh}</h2><div className="original">{detail.title_original}</div></div></div>
+  <div className="meta"><span>{(detail.topics||[]).map(t=>t.name).join(' / ')}</span><span>{time(detail.published_at)}</span><span>{labels[detail.state]}</span><span>{detail.saved?'已收藏':'未收藏'}</span></div>
+  <div className="tags">{(detail.labels||[]).map(l=><span className="tag" key={l}>{l}</span>)}</div>
+  <p className="summary">{detail.summary_zh}</p>
+  {primary&&<ScoreExplanation scores={primary.scores} detail={primary.score_detail} explanation={primary.explanation} topicName={primary.topic_name} version={primary.score_version}/>}
+  <div className="expanded-section"><h3>事件关联</h3>{detail.event?<p>{detail.event.title} · {roleLabels[detail.event.role]||detail.event.role}{detail.event.delta_note?` · ${detail.event.delta_note}`:''}</p>:<p className="muted">暂无关联事件</p>}{detail.event?.related?.length?<ul>{detail.event.related.map(r=><li key={r.article_id}><button className="link-button" onClick={()=>onSelect(r.article_id)}>{r.title_zh||r.title_original}</button> <span className="tag">{roleLabels[r.role]||r.role}</span>{r.delta_note?` · ${r.delta_note}`:''}</li>)}</ul>:null}</div>
+  <DeepPanel deep={detail.deep_analysis}/>
+  <div className="card-actions">
+   <button aria-label={detail.saved?'取消收藏':'收藏'} className={detail.saved?'selected':''} disabled={offline} onClick={()=>void onState(detail,{saved:!detail.saved})}>{detail.saved?'★ 已收藏':'☆ 收藏'}</button>
+   <button disabled={offline} onClick={()=>void onState(detail,{state:detail.state==='read'?'unseen':'read',manual:true})}>{detail.state==='read'?'标为未见':'标为已读'}</button>
+   <FeedbackControls feedback={detail.feedback||[]} topicID={topicID} offline={offline} onFeedback={(action,reason,targetTopic,active)=>onFeedback(detail,action,reason,targetTopic,active)}/>
+   <button disabled={offline} onClick={()=>onDeep(detail)}>深度分析</button>
+   <span className="grow"/>
+   <a href={detail.canonical_url} target="_blank" rel="noopener noreferrer" onClick={()=>void onState(detail,{state:'read',opened:true})}>原文 ↗</a>
+  </div>
+  <p className="muted">来源：{(detail.sources||[]).map(s=>{try{return new URL(s.url).hostname}catch{return s.url}}).join('、')}</p>
+ </div>;
 }
 
 function App(){
  const [signed,setSigned]=useState<boolean|null>(null),[password,setPassword]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [page,setPage]=useState('feed'),[topics,setTopics]=useState<Topic[]>([]),[topic,setTopic]=useState(''),[busy,setBusy]=useState(false),[menu,setMenu]=useState(false);
  const [feed,setFeed]=useState<Feed|null>(null),[state,setState]=useState(''),[sort,setSort]=useState('score_desc'),[search,setSearch]=useState(''),[query,setQuery]=useState(''),[opened,setOpened]=useState<string|null>(null);
+ const [view,setView]=useState<'cards'|'list'|'reader'>(()=>(localStorage.getItem('radar.view') as any)||'cards'),[selectedArticle,setSelectedArticle]=useState<string|null>(null),[detailVersion,setDetailVersion]=useState(0);
  const [searchForm,setSearchForm]=useState<SearchForm>(emptySearch),[searchResults,setSearchResults]=useState<Feed|null>(null);
  const [runs,setRuns]=useState<any[]>([]),[sources,setSources]=useState<any[]>([]),[schedules,setSchedules]=useState<any[]>([]),[usage,setUsage]=useState<any>(null),[providers,setProviders]=useState<any[]>([]),[searchProviders,setSearchProviders]=useState<{id:string;configured:boolean}[]>([]),[filtered,setFiltered]=useState<any[]>([]),[candidates,setCandidates]=useState<any[]>([]);
- const [dialog,setDialog]=useState(false),[name,setName]=useState(''),[description,setDescription]=useState(''),[interests,setInterests]=useState(''),[exclude,setExclude]=useState(''),[interval,setIntervalMinutes]=useState(120),[draftRun,setDraftRun]=useState(''),[questions,setQuestions]=useState<string[]>([]);
+ const [prefs,setPrefs]=useState<Preferences|null>(null),[prefScope,setPrefScope]=useState(''),[prefForm,setPrefForm]=useState({tags:'',types:'',depths:'',sources:''});
+ const [dialog,setDialog]=useState(false),[name,setName]=useState(''),[description,setDescription]=useState(''),[interests,setInterests]=useState(''),[exclude,setExclude]=useState(''),[interval,setIntervalMinutes]=useState(120),[draftRun,setDraftRun]=useState(''),[questions,setQuestions]=useState<string[]>([]),[deepRun,setDeepRun]=useState('');
  const [searchMode,setSearchMode]=useState('off'),[allowedProviders,setAllowedProviders]=useState<string[]>([]),[searchQueries,setSearchQueries]=useState('');
  const [sourceURL,setSourceURL]=useState(''),[sourceConnector,setSourceConnector]=useState('rss'),[sourceRules,setSourceRules]=useState(''),[preview,setPreview]=useState<any>(null),[target,setTarget]=useState(''),[days,setDays]=useState(7),[fresh,setFresh]=useState(false),[selectedRun,setSelectedRun]=useState<any>(null);
  const [offline,setOffline]=useState(!navigator.onLine),[dark,setDark]=useState(()=>localStorage.getItem('radar.theme')==='dark');
@@ -43,18 +156,23 @@ function App(){
  async function refreshManagement(){const [r,s,c,f,cand]=await Promise.all([api('/runs'),api('/sources'),api('/schedules'),api('/filtered'),api('/source-candidates')]);setRuns(r.items);setSources(s.items);setSchedules(c.items);setFiltered(f.items);setCandidates(cand.items)}
  const feedParams=()=>new URLSearchParams({limit:'20',sort,...(topic?{topic_id:topic}:{}),...(state?{state}:{}),...(page==='saved'?{saved:'true'}:{}),...(query?{q:query}:{})});
  async function loadFeed(more=false){const generation=++feedGeneration.current;const params=feedParams();if(more&&feed?.next_cursor)params.set('cursor',feed.next_cursor);const data=await api<Feed>('/feed?'+params.toString());if(generation!==feedGeneration.current)return;setFeed(prev=>more&&prev?{...data,items:[...prev.items,...data.items]}:data);setFresh(false)}
- async function loadSearch(form:SearchForm=searchForm,more=false){const params=new URLSearchParams({limit:'20',sort:form.sort||'score_desc'});for(const key of ['q','topic_id','label','author','source_id','state','saved','origin','min_score','max_score'] as const){const v=form[key];if(v)params.set(key,v)}if(form.from)params.set('from',new Date(form.from).toISOString());if(form.to)params.set('to',new Date(form.to).toISOString());if(more&&searchResults?.next_cursor)params.set('cursor',searchResults.next_cursor);const data=await api<Feed>('/search?'+params.toString());setSearchResults(prev=>more&&prev?{...data,items:[...prev.items,...data.items]}:data)}
+ async function loadSearch(form:SearchForm=searchForm,more=false){const params=new URLSearchParams({limit:'20',sort:form.sort||'score_desc'});for(const key of ['q','topic_id','label','author','source_id','state','saved','liked','disliked','origin','min_score','max_score'] as const){const v=form[key];if(v)params.set(key,v)}if(form.from)params.set('from',new Date(form.from).toISOString());if(form.to)params.set('to',new Date(form.to).toISOString());if(more&&searchResults?.next_cursor)params.set('cursor',searchResults.next_cursor);const data=await api<Feed>('/search?'+params.toString());setSearchResults(prev=>more&&prev?{...data,items:[...prev.items,...data.items]}:data)}
+ function applyPrefs(data:Preferences){setPrefs(data);setPrefForm({tags:prefLines(data.explicit?.values.tags),types:prefLines(data.explicit?.values.types),depths:prefLines(data.explicit?.values.depths),sources:prefLines(data.explicit?.values.sources)})}
+ async function loadPreferences(scope=prefScope){const data=await api<Preferences>('/preferences'+(scope?'?topic_id='+scope:''));applyPrefs(data)}
  const setSearchField=(key:keyof SearchForm,value:string)=>setSearchForm(prev=>({...prev,[key]:value}));
  useEffect(()=>{api('/session').then(()=>setSigned(true)).catch(()=>setSigned(false));const unauth=()=>setSigned(false);const on=()=>{setOffline(false);setFresh(true)},off=()=>setOffline(true);window.addEventListener('radar:unauthorized',unauth);window.addEventListener('online',on);window.addEventListener('offline',off);return()=>{window.removeEventListener('radar:unauthorized',unauth);window.removeEventListener('online',on);window.removeEventListener('offline',off)}},[]);
  useEffect(()=>{document.documentElement.dataset.theme=dark?'dark':'light';localStorage.setItem('radar.theme',dark?'dark':'light')},[dark]);
+ useEffect(()=>{localStorage.setItem('radar.view',view)},[view]);
  useEffect(()=>{if(!signed)return;refreshTopics().catch(report);refreshManagement().catch(report);api('/providers').then(d=>{setProviders(d.items);setSearchProviders(d.search_providers||[])}).catch(report);const timer=window.setInterval(()=>{if(document.hidden||!navigator.onLine)return;api('/runs').then(d=>{setRuns(d.items);const sig=JSON.stringify(d.items.map((r:any)=>[r.id,r.status,r.finished_at]));if(lastRunSignature.current&&sig!==lastRunSignature.current)setFresh(true);lastRunSignature.current=sig}).catch(report)},5000);return()=>clearInterval(timer)},[signed]);
- useEffect(()=>{if(!signed)return;if(page==='feed'||page==='saved'){setFeed(null);loadFeed().catch(report)}else if(page==='usage'){api('/usage').then(setUsage).catch(report)}else if(page==='search'){setSearchResults(null);loadSearch(searchForm).catch(report)}else{refreshManagement().catch(report)}return()=>{feedGeneration.current++}},[signed,page,topic,state,sort,query]);
+ useEffect(()=>{if(!signed)return;if(page==='feed'||page==='saved'){setFeed(null);loadFeed().catch(report)}else if(page==='usage'){api('/usage').then(setUsage).catch(report)}else if(page==='search'){setSearchResults(null);loadSearch(searchForm).catch(report)}else if(page==='preferences'){setPrefs(null);loadPreferences(prefScope).catch(report)}else{refreshManagement().catch(report)}return()=>{feedGeneration.current++}},[signed,page,topic,state,sort,query,prefScope]);
+ useEffect(()=>{if(view==='reader'&&feed?.items.length&&(!selectedArticle||!feed.items.some(a=>a.article_id===selectedArticle)))setSelectedArticle(feed.items[0].article_id)},[view,feed,selectedArticle]);
  useEffect(()=>{if(dialog){dialogRef.current?.showModal()}else{dialogRef.current?.close();trigger.current?.focus()}},[dialog]);
  useEffect(()=>{if(!draftRun)return;const poll=async()=>{try{const r=await api('/runs/'+draftRun);if(r.status==='succeeded'&&draftApplied.current!==r.id){draftApplied.current=r.id;setInterests(r.result.interests.join('\n'));setExclude(r.result.exclude.join('\n'));setQuestions(r.result.questions);setDraftRun('');setNotice('AI 草稿已生成，请审查并确认后创建主题')}else if(r.status==='failed'){setDraftRun('');setError(r.error||'草稿生成失败')}}catch(e){report(e)}};poll();const timer=window.setInterval(poll,2000);return()=>clearInterval(timer)},[draftRun]);
+ useEffect(()=>{if(!deepRun)return;const poll=async()=>{try{const r=await api('/runs/'+deepRun);if(r.status==='succeeded'){setDeepRun('');setNotice('深度分析已完成');setDetailVersion(v=>v+1)}else if(r.status==='failed'||r.status==='partial'){setDeepRun('');setError(r.error||'深度分析失败');setDetailVersion(v=>v+1)}}catch(e){setDeepRun('');report(e)}};poll();const timer=window.setInterval(poll,2000);return()=>clearInterval(timer)},[deepRun]);
  function applyCardUpdate(id:string,patch:object){const update=(prev:Feed|null)=>prev?{...prev,items:prev.items.map(a=>a.article_id===id?{...a,...patch}:a)}:prev;setFeed(update);setSearchResults(update)}
  async function changeState(card:Card,patch:object){
   if(offline)return;
-  const manual=Object.hasOwn(patch,'saved')||Object.hasOwn(patch,'manual')||(patch as any).state==='read';
+  const manual=Object.hasOwn(patch,'saved')||Object.hasOwn(patch,'manual')||(patch as any).state==='read'||(patch as any).opened;
   if(stateWrites.current.has(card.article_id)&&!manual)return;
   stateWrites.current.add(card.article_id);
   try{
@@ -62,7 +180,7 @@ function App(){
    for(let attempt=0;attempt<2;attempt++){
     try{
      const updated=await api('/articles/'+card.article_id+'/state','PATCH',patch,current.revision);
-     applyCardUpdate(card.article_id,updated);return;
+     applyCardUpdate(card.article_id,updated);return updated;
     }catch(e){
      if(e instanceof APIError&&e.status===412){
       const updated=await api('/articles/'+card.article_id);current={...current,...updated};applyCardUpdate(card.article_id,updated);
@@ -73,22 +191,46 @@ function App(){
    }
   }catch(e){report(e)}finally{stateWrites.current.delete(card.article_id)}
  }
+ async function submitFeedback(card:Card,action:'like'|'dislike'|'revoke',reason:string,topicID:string,active?:Feedback){
+  if(offline)return;
+  try{
+   let result:any;
+   if(action==='revoke'){if(!active)return;result=await api('/feedback/'+active.id+'/revoke','POST',{})}
+   else result=await api('/feedback','POST',{article_id:card.article_id,action,reason,...(topicID?{topic_id:topicID}:{})});
+   const scope=result.scope;
+   const list=(card.feedback||[]).filter(f=>f.id!==result.revoked_id&&f.scope!==scope);
+   if(result.action!=='revoke')list.push({id:result.id,scope:result.scope,action:result.action,reason:result.reason});
+   applyCardUpdate(card.article_id,{feedback:list});
+   setDetailVersion(v=>v+1);
+   if(page==='feed'||page==='saved')await loadFeed();else if(page==='search')await loadSearch(searchForm);
+  }catch(e){report(e)}
+ }
+ async function requestDeep(card:Card){
+  if(offline)return;
+  try{const targetTopic=topic||card.score_topic_id||card.topics?.[0]?.id||'';const r=await api('/articles/'+card.article_id+'/analysis','POST',targetTopic?{topic_id:targetTopic}:{});setNotice('深度分析任务已加入队列');setDeepRun(r.run_id)}catch(e){report(e)}
+ }
  useEffect(()=>{if(!feed)return;const timers=new Map<Element,number>();const clear=()=>{timers.forEach(clearTimeout);timers.clear()};const observer=new IntersectionObserver(entries=>entries.forEach(e=>{const t=timers.get(e.target);if(t)clearTimeout(t);timers.delete(e.target);if(e.intersectionRatio>=.5&&!document.hidden){timers.set(e.target,window.setTimeout(()=>{const card=feedRef.current?.items.find(a=>a.article_id===(e.target as HTMLElement).dataset.article);if(!document.hidden&&e.target.isConnected&&card?.state==='unseen')void changeState(card,{state:'seen'})},1000))}}),{threshold:.5});document.querySelectorAll('[data-article]').forEach(el=>observer.observe(el));const visibility=()=>{clear();observer.disconnect();if(!document.hidden)document.querySelectorAll('[data-article]').forEach(el=>observer.observe(el))};document.addEventListener('visibilitychange',visibility);return()=>{clear();observer.disconnect();document.removeEventListener('visibilitychange',visibility)}},[feed,offline]);
- function navigate(p:string,id=''){setPage(p);setTopic(id);setOpened(null);setMenu(false);setError('')}
+ function navigate(p:string,id=''){setPage(p);setTopic(id);setOpened(null);setSelectedArticle(null);setMenu(false);setError('')}
  async function login(e:React.FormEvent){e.preventDefault();await perform(async()=>{await api('/session','POST',{password});setPassword('');setSigned(true)})}
  const selected=topics.find(t=>t.id===topic);
- const pageTitle=page==='feed'?(selected?.name||'全部信息'):({saved:'我的收藏',search:'搜索',sources:'信息源',activity:'运行中心',usage:'模型用量',settings:'主题与设置'} as Record<string,string>)[page];
+ const pageTitle=page==='feed'?(selected?.name||'全部信息'):({saved:'我的收藏',search:'搜索',sources:'信息源',activity:'运行中心',usage:'模型用量',preferences:'兴趣偏好',settings:'主题与设置'} as Record<string,string>)[page];
+ const renderCard=(card:Card,trackSeen=false)=><ArticleCard key={card.article_id} card={card} opened={view==='reader'?null:opened} onToggle={id=>{if(view==='reader'){setSelectedArticle(id)}else setOpened(opened===id?null:id)}} onState={changeState} onFeedback={submitFeedback} onDeep={requestDeep} offline={offline} trackSeen={trackSeen} defaultTopicID={topic||card.score_topic_id||card.topics[0]?.id||''} detailVersion={detailVersion} readerMode={view==='reader'}/>;
+ const renderFeed=(data:Feed|null,trackSeen=false)=>{if(!data)return <div className="panel empty">正在加载文章…</div>;if(data.items.length===0)return null;if(view==='reader')return <div className="reader-layout"><div className="reader-list">{data.items.map(c=>renderCard(c,trackSeen))}</div><ArticleReader id={selectedArticle} offline={offline} detailVersion={detailVersion} onState={changeState} onFeedback={submitFeedback} onDeep={requestDeep} onSelect={id=>{setSelectedArticle(id);setDetailVersion(v=>v+1)}}/></div>;return <div className={'feed '+(view==='list'?'list':'cards')}>{data.items.map(c=>renderCard(c,trackSeen))}</div>};
+ async function saveExplicit(){await perform(async()=>{const values={tags:parsePrefLines(prefForm.tags),types:parsePrefLines(prefForm.types),depths:parsePrefLines(prefForm.depths),sources:parsePrefLines(prefForm.sources)};const data=await api<Preferences>('/preferences','PATCH',{...(prefScope?{topic_id:prefScope}:{}),values},prefs?.explicit?.version||0);applyPrefs(data);setNotice('显式偏好已保存，排序已重算')})}
+ async function rebuildPrefs(){await perform(async()=>{const data=await api<Preferences>('/preferences/rebuild','POST',{topic_id:prefScope});applyPrefs(data);setNotice('学习画像已重算')})}
+ async function resetPrefs(kind:'explicit'|'learned'){await perform(async()=>{const data=await api<Preferences>('/preferences/reset','POST',{topic_id:prefScope,kind});applyPrefs(data);setNotice(kind==='explicit'?'显式偏好层已重置':'学习画像层已重置')})}
+ async function rollbackPrefs(kind:'explicit'|'learned',version:number){await perform(async()=>{const data=await api<Preferences>('/preferences/rollback','POST',{topic_id:prefScope,kind,version});applyPrefs(data);setNotice('已回滚到历史画像版本')})}
  if(signed===null)return <div className="loading">正在连接信息雷达…</div>;
  if(!signed)return <main className="login"><div className="login-intro"><div className="brand"><img className="brand-icon" src="/icon.jpg" alt=""/>Info Radar</div><h1>让重要信息<br/>进入你的视野。</h1><p>围绕长期关注的主题，持续采集、整理和阅读。</p></div><form onSubmit={login} className="panel login-form"><span className="eyebrow">PERSONAL WORKSPACE</span><h2>登录信息雷达</h2><label>管理员口令<input aria-label="管理员口令" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy||offline}>{busy?'正在登录…':'进入工作区 →'}</button><p className="muted">账号由服务器本地初始化，数据保存在你的服务器。</p></form></main>;
- return <div className="workspace"><aside className={menu?'open':''}><div className="brand"><img className="brand-icon" src="/icon.jpg" alt=""/>Info Radar</div><span className="eyebrow">阅读工作区</span><button className={page==='feed'&&!topic?'nav active':'nav'} onClick={()=>navigate('feed')}>▤ 全部信息</button><button className={page==='saved'?'nav active':'nav'} onClick={()=>navigate('saved')}>☆ 我的收藏</button><button className={page==='search'?'nav active':'nav'} onClick={()=>navigate('search')}>⌕ 搜索</button><div className="section-label">关注主题</div>{topics.map(t=><button key={t.id} className={topic===t.id?'nav active':'nav'} onClick={()=>navigate('feed',t.id)}><span className={'dot '+(!t.enabled?'paused':'')}/>{t.name}{!t.enabled&&<small>暂停</small>}</button>)}<button ref={trigger} className="nav add" onClick={()=>{setName('');setDescription('');setInterests('');setExclude('');setQuestions([]);setSearchMode('off');setAllowedProviders([]);setSearchQueries('');setDialog(true)}}>＋ 新建主题</button><div className="section-label">管理</div>{[['sources','◔ 信息源'],['activity','⌁ 运行中心'],['usage','▥ 模型用量'],['settings','⚙ 主题与设置']].map(([p,n])=><button key={p} className={page===p?'nav active':'nav'} onClick={()=>navigate(p)}>{n}</button>)}<div className="sidebar-footer"><span className="dot"/>服务器持续采集<button onClick={()=>setDark(!dark)} aria-label="切换明暗">{dark?'☀':'☾'}</button></div></aside>
+ return <div className="workspace"><aside className={menu?'open':''}><div className="brand"><img className="brand-icon" src="/icon.jpg" alt=""/>Info Radar</div><span className="eyebrow">阅读工作区</span><button className={page==='feed'&&!topic?'nav active':'nav'} onClick={()=>navigate('feed')}>▤ 全部信息</button><button className={page==='saved'?'nav active':'nav'} onClick={()=>navigate('saved')}>☆ 我的收藏</button><button className={page==='search'?'nav active':'nav'} onClick={()=>navigate('search')}>⌕ 搜索</button><div className="section-label">关注主题</div>{topics.map(t=><button key={t.id} className={topic===t.id?'nav active':'nav'} onClick={()=>navigate('feed',t.id)}><span className={'dot '+(!t.enabled?'paused':'')}/>{t.name}{!t.enabled&&<small>暂停</small>}</button>)}<button ref={trigger} className="nav add" onClick={()=>{setName('');setDescription('');setInterests('');setExclude('');setQuestions([]);setSearchMode('off');setAllowedProviders([]);setSearchQueries('');setDialog(true)}}>＋ 新建主题</button><div className="section-label">管理</div>{[['sources','◔ 信息源'],['activity','⌁ 运行中心'],['usage','▥ 模型用量'],['preferences','◈ 兴趣偏好'],['settings','⚙ 主题与设置']].map(([p,n])=><button key={p} className={page===p?'nav active':'nav'} onClick={()=>navigate(p)}>{n}</button>)}<div className="sidebar-footer"><span className="dot"/>服务器持续采集<button onClick={()=>setDark(!dark)} aria-label="切换明暗">{dark?'☀':'☾'}</button></div></aside>
  <main><header><button className="mobile" onClick={()=>setMenu(!menu)} aria-label="展开导航">☰</button><span className="breadcrumb">工作区 / {pageTitle}</span><span className="grow"/><button onClick={()=>perform(async()=>{await api('/session','DELETE');setSigned(false)})}>退出</button></header><section className="content"><div className="title-row"><div><span className="eyebrow">YOUR INFORMATION RADAR</span><h1>{pageTitle}</h1></div><span className="muted">{new Date().toLocaleDateString('zh-CN')}</span></div>
  {offline&&<div role="alert" className="error">网络已断开，显示的数据可能过期，操作暂不可用。</div>}{error&&<div role="alert" className="error">{error}<button onClick={()=>setError('')}>关闭</button></div>}{notice&&<div role="status" className="notice">{notice}<button onClick={()=>setNotice('')}>关闭</button></div>}
 
- {(page==='feed'||page==='saved')&&<><div className="toolbar"><select aria-label="阅读状态" value={state} onChange={e=>setState(e.target.value)}><option value="">全部状态</option><option value="unseen">未见</option><option value="seen">已浏览</option><option value="read">已读</option></select><select aria-label="排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="score_desc">评分优先</option><option value="time_desc">最近可读</option></select><form onSubmit={e=>{e.preventDefault();setQuery(search)}} className="search"><input aria-label="搜索文章" placeholder="搜索标题和摘要" value={search} onChange={e=>setSearch(e.target.value)}/><button>搜索</button></form><button disabled={busy||offline} onClick={()=>perform(()=>loadFeed())}>刷新</button></div>{fresh&&<button className="notice full" onClick={()=>perform(()=>loadFeed())}>任务状态已更新，点击刷新内容</button>}
+ {(page==='feed'||page==='saved')&&<><div className="toolbar"><select aria-label="阅读状态" value={state} onChange={e=>setState(e.target.value)}><option value="">全部状态</option><option value="unseen">未见</option><option value="seen">已浏览</option><option value="read">已读</option></select><select aria-label="排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="score_desc">评分优先</option><option value="time_desc">最近可读</option></select><select aria-label="视图" value={view} onChange={e=>setView(e.target.value as 'cards'|'list'|'reader')}><option value="cards">双栏卡片</option><option value="list">高密度列表</option><option value="reader">三栏阅读器</option></select><form onSubmit={e=>{e.preventDefault();setQuery(search)}} className="search"><input aria-label="搜索文章" placeholder="搜索标题和摘要" value={search} onChange={e=>setSearch(e.target.value)}/><button>搜索</button></form><button disabled={busy||offline} onClick={()=>perform(()=>loadFeed())}>刷新</button></div>{fresh&&<button className="notice full" onClick={()=>perform(()=>loadFeed())}>任务状态已更新，点击刷新内容</button>}
  {feed&&<div className="feed-meta"><span>{feed.total} 篇 · {feed.pending_count} 篇待分析 · {feed.filtered_count} 篇已过滤</span><span>快照 {time(feed.as_of)}</span></div>}
- {!feed?<div className="panel empty">正在加载文章…</div>:feed.items.length===0?<div className="panel empty"><div className="empty-icon">◎</div><h2>{feed.pending_count?'内容正在等待分析':'这里还没有可读内容'}</h2><p>{feed.pending_count?'请到运行中心查看分析进度或失败原因。':'创建主题、试采并订阅信息源后，服务器会自动整理信息。'}</p><button className="primary" onClick={()=>navigate(feed.pending_count?'activity':'sources')}>{feed.pending_count?'查看运行中心':'添加信息源'}</button></div>:feed.items.map(card=><ArticleCard key={card.article_id} card={card} opened={opened} onToggle={id=>setOpened(opened===id?null:id)} onState={(c,p)=>void changeState(c,p)} offline={offline} trackSeen/>)}{feed?.next_cursor&&<button className="full" onClick={()=>perform(()=>loadFeed(true))} disabled={busy}>加载更多</button>}</>}
+ {!feed?<div className="panel empty">正在加载文章…</div>:feed.items.length===0?<div className="panel empty"><div className="empty-icon">◎</div><h2>{feed.pending_count?'内容正在等待分析':'这里还没有可读内容'}</h2><p>{feed.pending_count?'请到运行中心查看分析进度或失败原因。':'创建主题、试采并订阅信息源后，服务器会自动整理信息。'}</p><button className="primary" onClick={()=>navigate(feed.pending_count?'activity':'sources')}>{feed.pending_count?'查看运行中心':'添加信息源'}</button></div>:renderFeed(feed,true)}{feed?.next_cursor&&<button className="full" onClick={()=>perform(()=>loadFeed(true))} disabled={busy}>加载更多</button>}</>}
 
- {page==='search'&&<><div className="panel"><h2>历史搜索与组合过滤</h2><p className="muted">检索双语标题、摘要、分析、标签、作者和来源；可组合时间、主题、评分与阅读状态。</p><form onSubmit={e=>{e.preventDefault();perform(()=>loadSearch(searchForm))}}><div className="filter-grid">
+ {page==='search'&&<><div className="panel"><h2>历史搜索与组合过滤</h2><p className="muted">检索双语标题、摘要、分析、标签、作者、来源与事件；可组合时间、主题、评分、阅读状态与反馈条件。</p><form onSubmit={e=>{e.preventDefault();perform(()=>loadSearch(searchForm))}}><div className="filter-grid">
  <label>关键词<input aria-label="搜索关键词" value={searchForm.q} onChange={e=>setSearchField('q',e.target.value)} placeholder="标题、摘要、标签或作者"/></label>
  <label>主题<select aria-label="搜索主题" value={searchForm.topic_id} onChange={e=>setSearchField('topic_id',e.target.value)}><option value="">全部主题</option>{topics.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
  <label>标签<input aria-label="搜索标签" value={searchForm.label} onChange={e=>setSearchField('label',e.target.value)} placeholder="例如 Paper"/></label>
@@ -96,6 +238,8 @@ function App(){
  <label>来源<select aria-label="搜索来源" value={searchForm.source_id} onChange={e=>setSearchField('source_id',e.target.value)}><option value="">全部来源</option>{sources.map(s=><option key={s.id} value={s.source_id}>{s.url}</option>)}</select></label>
  <label>阅读状态<select aria-label="搜索阅读状态" value={searchForm.state} onChange={e=>setSearchField('state',e.target.value)}><option value="">全部</option><option value="unseen">未见</option><option value="seen">已浏览</option><option value="read">已读</option></select></label>
  <label>收藏<select aria-label="搜索收藏" value={searchForm.saved} onChange={e=>setSearchField('saved',e.target.value)}><option value="">全部</option><option value="true">已收藏</option><option value="false">未收藏</option></select></label>
+ <label>点赞<select aria-label="搜索点赞" value={searchForm.liked} onChange={e=>setSearchField('liked',e.target.value)}><option value="">全部</option><option value="true">已赞</option><option value="false">未赞</option></select></label>
+ <label>点踩<select aria-label="搜索点踩" value={searchForm.disliked} onChange={e=>setSearchField('disliked',e.target.value)}><option value="">全部</option><option value="true">已踩</option><option value="false">未踩</option></select></label>
  <label>来源标记<select aria-label="搜索来源标记" value={searchForm.origin} onChange={e=>setSearchField('origin',e.target.value)}><option value="">全部</option><option value="subscription">订阅</option><option value="search">搜索</option><option value="backfill">回溯</option></select></label>
  <label>起始时间<input aria-label="搜索起始时间" type="datetime-local" value={searchForm.from} onChange={e=>setSearchField('from',e.target.value)}/></label>
  <label>结束时间<input aria-label="搜索结束时间" type="datetime-local" value={searchForm.to} onChange={e=>setSearchField('to',e.target.value)}/></label>
@@ -104,7 +248,16 @@ function App(){
  <label>排序<select aria-label="搜索排序" value={searchForm.sort} onChange={e=>setSearchField('sort',e.target.value)}><option value="score_desc">评分优先</option><option value="time_desc">最近可读</option></select></label>
  </div><div className="inline" style={{marginTop:12}}><button className="primary" disabled={busy||offline}>搜索</button><button type="button" onClick={()=>{const empty={...emptySearch};setSearchForm(empty);perform(()=>loadSearch(empty))}} disabled={busy||offline}>清空条件</button></div></form></div>
  {searchResults&&<div className="feed-meta"><span>{searchResults.total} 条结果</span><span>快照 {time(searchResults.as_of)}</span></div>}
- {!searchResults?<div className="panel empty">正在检索…</div>:searchResults.items.length===0?<div className="panel empty"><div className="empty-icon">⌕</div><h2>没有匹配的内容</h2><p>尝试放宽关键词、标签或时间范围。</p></div>:searchResults.items.map(card=><ArticleCard key={card.article_id} card={card} opened={opened} onToggle={id=>setOpened(opened===id?null:id)} onState={(c,p)=>void changeState(c,p)} offline={offline}/>)}{searchResults?.next_cursor&&<button className="full" onClick={()=>perform(()=>loadSearch(searchForm,true))} disabled={busy}>加载更多</button>}</>}
+ {!searchResults?<div className="panel empty">正在检索…</div>:searchResults.items.length===0?<div className="panel empty"><div className="empty-icon">⌕</div><h2>没有匹配的内容</h2><p>尝试放宽关键词、标签或时间范围。</p></div>:<div className="feed cards">{searchResults.items.map(c=>renderCard(c))}</div>}{searchResults?.next_cursor&&<button className="full" onClick={()=>perform(()=>loadSearch(searchForm,true))} disabled={busy}>加载更多</button>}</>}
+
+ {page==='preferences'&&<><div className="panel"><h2>兴趣画像</h2><p className="muted">点赞、点踩、收藏、深度分析与打开原文会更新学习画像；显式偏好优先于学习画像，重置只影响选定层，排序重算无需重采。</p>
+ <label>画像范围<select aria-label="画像范围" value={prefScope} onChange={e=>setPrefScope(e.target.value)}><option value="">全局</option>{topics.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+ {prefs&&<div className="pref-grid"><div><h3>当前生效</h3><p className="muted">生效层：{Object.entries(prefs.layers).length?Object.entries(prefs.layers).map(([g,l])=>`${groupLabels[g]||g} ${l}`).join(' · '):'默认（暂无证据）'}</p>{Object.entries(groupLabels).map(([g,n])=>{const vals=prefs.effective[g]||{};return <p key={g}><strong>{n}：</strong>{Object.keys(vals).length?Object.entries(vals).map(([k,v])=>`${k} ${Math.round(v)}`).join('、'):'暂无证据'}</p>})}</div>
+ <div><h3>学习画像 {prefs.learned?`v${prefs.learned.version}`:'暂无'}</h3><p className="muted">证据 {prefs.learned?.evidence_refs?.length||0} 条 · 输入截止 {time(prefs.learned?.input_cutoff)}</p><p>{prefSummary(prefs.learned?.values)}</p><p className="muted">学习层重置时间：{time(prefs.reset_at?.learned)}</p></div></div>}
+ <h3>编辑显式偏好</h3><p className="muted">每行一项，格式 key=0–100。留空表示该分组不设置显式值。</p>
+ <div className="filter-grid"><label>标签偏好<textarea aria-label="标签偏好" value={prefForm.tags} onChange={e=>setPrefForm(prev=>({...prev,tags:e.target.value}))} placeholder="paper=80"/></label><label>类型偏好<textarea aria-label="类型偏好" value={prefForm.types} onChange={e=>setPrefForm(prev=>({...prev,types:e.target.value}))} placeholder="paper=75"/></label><label>深度偏好<textarea aria-label="深度偏好" value={prefForm.depths} onChange={e=>setPrefForm(prev=>({...prev,depths:e.target.value}))} placeholder="deep=80"/></label><label>来源偏好<textarea aria-label="来源偏好" value={prefForm.sources} onChange={e=>setPrefForm(prev=>({...prev,sources:e.target.value}))} placeholder="来源ID=70"/></label></div>
+ <div className="inline wrap"><button className="primary" disabled={busy||offline} onClick={()=>perform(saveExplicit)}>保存显式偏好</button><button disabled={busy||offline} onClick={()=>perform(rebuildPrefs)}>重建学习画像</button><button disabled={busy||offline} onClick={()=>perform(()=>resetPrefs('explicit'))}>重置显式层</button><button disabled={busy||offline} onClick={()=>perform(()=>resetPrefs('learned'))}>重置学习层</button></div></div>
+ <div className="panel"><h2>画像版本历史</h2>{!prefs?.history?.length?<p className="muted">暂无版本记录</p>:<div className="table-wrap"><table><thead><tr><th>层 / 版本</th><th>时间</th><th>状态</th><th>内容</th><th>操作</th></tr></thead><tbody>{prefs.history.map(v=><tr key={v.id}><td>{v.kind==='explicit'?'显式':'学习'} v{v.version}</td><td>{time(v.created_at)}</td><td>{v.active?'生效中':'历史'}</td><td>{prefSummary(v.values)}</td><td><button disabled={busy||offline||v.active} onClick={()=>perform(()=>rollbackPrefs(v.kind,v.version))}>回滚</button></td></tr>)}</tbody></table></div>}</div></>}
 
  {page==='sources'&&<><div className="panel"><h2>添加 RSS / Atom 来源</h2><p className="muted">支持 RSS/Atom、静态网页声明式规则、arXiv、学术目录、GitHub 与 Hacker News。先试采确认，再订阅到主题。</p><form onSubmit={e=>{e.preventDefault();perform(async()=>{let rules:any;if(sourceConnector==='web'&&sourceRules.trim()){try{rules=JSON.parse(sourceRules)}catch{throw new Error('声明式规则不是有效 JSON')}}const p=await api('/sources/preview','POST',{url:sourceURL,connector:sourceConnector,...(rules?{rules}:{})});setPreview(p);if(p.rules)setSourceRules(JSON.stringify(p.rules,null,2))})}}>
  <label>来源类型<select aria-label="来源类型" value={sourceConnector} onChange={e=>{setSourceConnector(e.target.value);setPreview(null);if(e.target.value!=='web')setSourceRules('')}}>{connectors.map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label>
@@ -122,8 +275,9 @@ function App(){
  {page==='settings'&&<><div className="panel"><h2>主题与采集周期</h2>{topics.map(t=>{const topicSchedules=schedules.filter(s=>s.topic_id===t.id);const subSc=topicSchedules.find(s=>s.kind==='subscription');const searchSc=topicSchedules.find(s=>s.kind==='search');const discoverySc=topicSchedules.find(s=>s.kind==='discovery');const cfg=t.config||{};return <div className="topic-settings" key={t.id}><h3>{t.name} <span className="tag">{t.enabled?'启用':'暂停'}</span></h3><p>{t.description}</p><p className="muted">关注：{cfg.interests?.join('、')||'根据描述'} · 排除：{cfg.exclude?.join('、')||'无'} · 搜索：{cfg.search_mode||'off'}{cfg.allowed_providers?.length?'（'+cfg.allowed_providers.join('、')+'）':''}</p>
  {topicSchedules.map(sc=><form key={sc.id+'-'+sc.revision} className="inline wrap" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);perform(async()=>{await api('/schedules/'+sc.id,'PUT',{interval_minutes:Number(f.get('minutes')),enabled:f.get('enabled')==='on',timezone:sc.timezone},sc.revision);await refreshManagement();setNotice('采集计划已更新')})}}><span className="tag">{scheduleKinds[sc.kind]||sc.kind}</span><label>每 <input name="minutes" type="number" min="1" max="10080" defaultValue={sc.interval_minutes} key={sc.revision}/> 分钟</label><label><input type="checkbox" name="enabled" defaultChecked={sc.enabled}/> 自动</label><button disabled={busy}>保存周期</button><span className="muted">下次：{time(sc.next_run_at)}</span></form>)}
  <div className="inline wrap"><button disabled={busy||!t.enabled} onClick={()=>perform(async()=>{await api('/runs','POST',{kind:'subscription',topic_id:t.id});setNotice('采集任务已加入队列');await refreshManagement()})}>立即采集</button><button disabled={busy||!t.enabled} onClick={()=>perform(async()=>{await api('/runs','POST',{kind:'search',topic_id:t.id});setNotice('搜索任务已加入队列');await refreshManagement()})}>立即搜索</button><button disabled={busy||!t.enabled} onClick={()=>perform(async()=>{await api('/runs','POST',{kind:'discovery',topic_id:t.id});setNotice('来源发现任务已加入队列');await refreshManagement()})}>立即发现</button><button disabled={busy} onClick={()=>perform(async()=>{await api('/topics/'+t.id,'PATCH',{enabled:!t.enabled},t.revision);await refreshTopics()})}>{t.enabled?'暂停主题':'启用主题'}</button></div>
- <details style={{marginTop:12}}><summary>编辑主题与搜索配置</summary><form key={'edit-'+t.id+'-'+t.revision} onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);perform(async()=>{const mode=String(f.get('search_mode')||'off');await api('/topics/'+t.id,'PATCH',{name:String(f.get('name')||''),description:String(f.get('description')||''),interests:String(f.get('interests')||'').split('\n').map(s=>s.trim()).filter(Boolean),exclude:String(f.get('exclude')||'').split('\n').map(s=>s.trim()).filter(Boolean),search_mode:mode,allowed_providers:f.getAll('allowed_provider').map(String),search_queries:String(f.get('search_queries')||'').split('\n').map(s=>s.trim()).filter(Boolean),search_window_days:Number(f.get('search_window_days')||7),search_interval_minutes:Number(f.get('search_interval_minutes')||360),search_enabled:f.get('search_enabled')==='on',discovery_interval_minutes:Number(f.get('discovery_interval_minutes')||1440),discovery_enabled:f.get('discovery_enabled')==='on'},t.revision);await refreshTopics();await refreshManagement();setNotice('主题与搜索配置已更新')})}}>
+ <details style={{marginTop:12}}><summary>编辑主题与搜索配置</summary><form key={'edit-'+t.id+'-'+t.revision} onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);perform(async()=>{const mode=String(f.get('search_mode')||'off');const weights:Record<string,number>={};for(const dim of Object.keys(defaultWeights)){const v=Number(f.get('weight_'+dim));if(!Number.isNaN(v))weights[dim]=v}await api('/topics/'+t.id,'PATCH',{name:String(f.get('name')||''),description:String(f.get('description')||''),interests:String(f.get('interests')||'').split('\n').map(s=>s.trim()).filter(Boolean),exclude:String(f.get('exclude')||'').split('\n').map(s=>s.trim()).filter(Boolean),search_mode:mode,allowed_providers:f.getAll('allowed_provider').map(String),search_queries:String(f.get('search_queries')||'').split('\n').map(s=>s.trim()).filter(Boolean),search_window_days:Number(f.get('search_window_days')||7),search_interval_minutes:Number(f.get('search_interval_minutes')||360),search_enabled:f.get('search_enabled')==='on',discovery_interval_minutes:Number(f.get('discovery_interval_minutes')||1440),discovery_enabled:f.get('discovery_enabled')==='on',weights},t.revision);await refreshTopics();await refreshManagement();setNotice('主题与搜索配置已更新')})}}>
  <label>主题名称<input name="name" required maxLength={80} defaultValue={t.name}/></label><label>兴趣描述<textarea name="description" defaultValue={t.description}/></label><label>关注方向（每行一项）<textarea name="interests" defaultValue={(cfg.interests||[]).join('\n')}/></label><label>排除方向（每行一项）<textarea name="exclude" defaultValue={(cfg.exclude||[]).join('\n')}/></label>
+ <div className="inline wrap"><span>评分权重</span>{Object.entries(dims).map(([k,n])=><label key={k}>{n}<input name={'weight_'+k} type="number" min="0" max="1000" step="1" defaultValue={cfg.weights?.[k]??defaultWeights[k]}/></label>)}</div>
  <label>主动搜索<select name="search_mode" defaultValue={cfg.search_mode||'off'}><option value="off">关闭</option><option value="static">静态查询</option><option value="dynamic">动态搜索</option><option value="multi_round">多轮搜索</option></select></label>
  <div className="inline wrap"><span>允许的搜索服务</span>{searchProviders.map(p=><label key={p.id}><input type="checkbox" name="allowed_provider" value={p.id} defaultChecked={(cfg.allowed_providers||[]).includes(p.id)}/> {p.id}{p.configured?'':'（未配置）'}</label>)}</div>
  <label>静态查询（每行一条）<textarea name="search_queries" defaultValue={(cfg.search_queries||[]).join('\n')}/></label>

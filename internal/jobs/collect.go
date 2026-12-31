@@ -8,6 +8,8 @@ import (
 	"github.com/lib/pq"
 	"info-radar/internal/collector"
 	"info-radar/internal/model"
+	"info-radar/internal/personal"
+	"info-radar/internal/ranking"
 	"strings"
 	"time"
 )
@@ -431,8 +433,15 @@ func (w *Worker) analyze(ctx context.Context, r Run, id string, item collector.I
 		defer cancel()
 		_, _ = conn.ExecContext(c, `SELECT pg_advisory_unlock(hashtextextended($1,1))`, id)
 	}()
+	var merged sql.NullString
+	if err := w.DB.QueryRowContext(ctx, `SELECT merged_into::text FROM article WHERE id=$1`, id).Scan(&merged); err == nil && merged.Valid {
+		return nil
+	}
 	var visibility string
 	if err := w.DB.QueryRowContext(ctx, `SELECT visibility FROM topic_article WHERE topic_id=$1 AND article_id=$2`, r.Topic, id).Scan(&visibility); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		return errors.New("analysis_lookup_failed")
 	}
 	if visibility != "pending" {
@@ -478,14 +487,74 @@ func (w *Worker) analyze(ctx context.Context, r Run, id string, item collector.I
 	}
 	var analysis model.Analysis
 	_ = json.Unmarshal(raw, &analysis)
+	outcome, eventErr := w.associateEvent(ctx, r, id, analysis)
+	if eventErr != nil {
+		return eventErr
+	}
 	relevanceRaw, err := w.Gateway.Call(ctx, r.ID, "topic/"+r.Topic, "relevance", model.RelevancePrompt, map[string]any{"topic": topic, "title": item.Title, "summary": analysis.Summary}, model.ValidateRelevance)
 	if err != nil {
 		return err
 	}
 	var relevance model.Relevance
 	_ = json.Unmarshal(relevanceRaw, &relevance)
-	score, scores := model.Rank(analysis, relevance, item.Published, time.Now())
+	info, _ := topic.(topicInfo)
+	weights := ranking.WeightsFromTopicConfig(info.Config)
+	resolution, err := personal.Resolve(ctx, w.DB, r.Topic)
+	if err != nil {
+		return errors.New("preference_lookup_failed")
+	}
+	sourceRows, err := w.DB.QueryContext(ctx, `SELECT DISTINCT source_id::text FROM occurrence WHERE article_id=$1`, id)
+	if err != nil {
+		return errors.New("ranking_lookup_failed")
+	}
+	sources := []string{}
+	for sourceRows.Next() {
+		var sourceID string
+		if err := sourceRows.Scan(&sourceID); err != nil {
+			sourceRows.Close()
+			return errors.New("ranking_lookup_failed")
+		}
+		sources = append(sources, sourceID)
+	}
+	if err := sourceRows.Err(); err != nil {
+		sourceRows.Close()
+		return errors.New("ranking_lookup_failed")
+	}
+	sourceRows.Close()
+	features := ranking.ExtractFeatures(analysis.Labels, analysis.Summary, sources)
+	interest := ranking.Interest(resolution.Values.Ranking(), features)
+	freshness := ranking.Freshness(item.Published, analysis.Labels, time.Now())
+	ranked, ok := ranking.Compute(ranking.Input{
+		Relevance: relevance.Score, Interest: interest, Importance: analysis.Importance,
+		Quality: analysis.Quality, Novelty: outcome.Novelty, Freshness: freshness, Weights: weights,
+	})
+	if !ok {
+		return errors.New("ranking_no_valid_dimensions")
+	}
+	scores := map[string]any{}
+	for _, dim := range ranking.Dimensions {
+		if v := ranked.Scores[dim]; v != nil {
+			scores[dim] = *v
+		} else {
+			scores[dim] = nil
+		}
+	}
+	detail := map[string]any{
+		"weights": weights, "weight_version": ranked.WeightVersion, "contributions": ranked.Contributions,
+		"missing": ranked.Missing, "relevance_reason": relevance.Reason, "fallback": ranked.Fallback,
+		"event_id": outcome.EventID, "event_role": outcome.Role, "event_delta": outcome.Delta,
+	}
+	if outcome.Novelty != nil {
+		detail["novelty_score"] = *outcome.Novelty
+		detail["novelty_note"] = "事件关联：" + outcome.Role
+	} else {
+		detail["novelty_note"] = "事件比较不可用，新颖性暂缺"
+	}
+	if ranked.Fallback {
+		detail["fallback_reason"] = ranked.Explanation
+	}
 	scoresRaw, _ := json.Marshal(scores)
+	detailRaw, _ := json.Marshal(detail)
 	visibility = "visible"
 	var filterReason any
 	if *relevance.Score < 20 && *relevance.Confidence >= 0.9 {
@@ -500,9 +569,19 @@ func (w *Worker) analyze(ctx context.Context, r Run, id string, item collector.I
 	if err := Fence(ctx, tx, r); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE topic_article SET visibility=$1,filter_reason=$2,rank_score=$3,scores=$4,explanation=$5,score_version=$6,first_ready_at=CASE WHEN $1='visible' THEN coalesce(first_ready_at,now()) ELSE first_ready_at END WHERE topic_id=$7 AND article_id=$8`, visibility, filterReason, score, string(scoresRaw), relevance.Reason, cacheVersion+"/ranking.v1", r.Topic, id)
+	explanation := relevance.Reason
+	if explanation == "" {
+		explanation = ranked.Explanation
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE topic_article SET visibility=$1,filter_reason=$2,rank_score=$3,scores=$4,score_detail=$5,explanation=$6,score_version=$7,first_ready_at=CASE WHEN $1='visible' THEN coalesce(first_ready_at,now()) ELSE first_ready_at END WHERE topic_id=$8 AND article_id=$9`, visibility, filterReason, ranked.Score, string(scoresRaw), string(detailRaw), explanation, cacheVersion+"/ranking."+ranked.WeightVersion, r.Topic, id)
 	if err != nil {
 		return errors.New("ranking_save_failed")
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return errors.New("ranking_save_failed")
+	}
+	if outcome.Role == "duplicate" && outcome.CanonicalID != "" {
+		return w.mergeDuplicate(ctx, r, id, outcome.CanonicalID)
+	}
+	return nil
 }
