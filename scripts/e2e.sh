@@ -6,7 +6,7 @@ if [[ -f .env ]]; then
   source .env
   set +a
 fi
-BASE_URL="${E2E_BASE_URL:-http://127.0.0.1:8080}"
+BASE_URL="${E2E_BASE_URL:-${PUBLIC_ORIGIN:-http://127.0.0.1:8080}}"
 if ! curl -fsS --max-time 3 "$BASE_URL/healthz" >/dev/null; then
   echo "Service is not running at $BASE_URL. Start it first with ./scripts/dev.sh" >&2
   exit 1

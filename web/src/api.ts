@@ -13,6 +13,6 @@ export async function api<T=any>(path:string, method='GET', body?:unknown, revis
  if(data.csrf_token)csrf=data.csrf_token;
  return data as T;
 }
-export type Topic={id:string;name:string;description:string;enabled:boolean;revision:number;config:{interests:string[];exclude:string[]}};
+export type Topic={id:string;name:string;description:string;enabled:boolean;revision:number;config:{interests:string[];exclude:string[];questions?:string[];search_mode?:string;allowed_providers?:string[];search_queries?:string[];search_window_days?:number}};
 export type Card={article_id:string;title_original:string;title_zh:string;summary_zh:string;canonical_url:string;published_at:string|null;first_ready_at:string;score:number;scores:Record<string,number|null>;explanation:string;origin:string;state:'unseen'|'seen'|'read';saved:boolean;revision:number;topics:{id:string;name:string}[];labels:string[];analysis:{basis:string;reason:string};sources:{id:string;url:string}[]};
 export type Feed={items:Card[];next_cursor:string|null;total:number;pending_count:number;filtered_count:number;as_of:string};

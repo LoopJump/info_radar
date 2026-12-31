@@ -13,6 +13,7 @@ import (
 	"info-radar/internal/collector"
 	"info-radar/internal/jobs"
 	"info-radar/internal/model"
+	"info-radar/internal/search"
 	"info-radar/internal/store"
 	"log"
 	"net"
@@ -78,7 +79,10 @@ func run() error {
 			return err
 		}
 		name := env("DEEPSEEK_MODEL", "deepseek-flash")
-		worker := &jobs.Worker{DB: db, RSS: collector.New(), Gateway: &model.Gateway{DB: db, Client: model.NewDeepSeek(os.Getenv("DEEPSEEK_API_KEY_FILE"), name), Model: name, Prices: prices, Slots: make(chan struct{}, 2)}}
+		rss := collector.New()
+		engine := collector.NewEngineWithClient(rss.Client)
+		engine.GitHubTokenFile = os.Getenv("GITHUB_TOKEN_FILE")
+		worker := &jobs.Worker{DB: db, RSS: rss, Engine: engine, Search: search.NewRegistryFromEnv(), Gateway: &model.Gateway{DB: db, Client: model.NewDeepSeek(os.Getenv("DEEPSEEK_API_KEY_FILE"), name), Model: name, Prices: prices, Slots: make(chan struct{}, 2)}}
 		log.Print("Worker started: 4 job slots, 15 second schedule polling")
 		worker.Run(ctx)
 		return nil

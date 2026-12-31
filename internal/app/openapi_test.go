@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestOpenAPIMatchesM1Routes(t *testing.T) {
+func TestOpenAPIMatchesM2Routes(t *testing.T) {
 	raw, err := os.ReadFile("../../design/contracts/openapi.json")
 	if err != nil {
 		t.Fatal(err)
@@ -26,26 +26,36 @@ func TestOpenAPIMatchesM1Routes(t *testing.T) {
 		t.Fatalf("unexpected openapi version %q", doc.OpenAPI)
 	}
 	expected := map[string][]string{
-		"/healthz":                   {"get"},
-		"/session":                   {"get", "post", "delete"},
-		"/topics":                    {"get", "post"},
-		"/topics/{id}":               {"patch"},
-		"/topic-drafts":              {"post"},
-		"/sources/preview":           {"post"},
-		"/sources":                   {"get"},
-		"/topics/{id}/subscriptions": {"post"},
-		"/subscriptions/{id}":        {"patch"},
-		"/schedules":                 {"get"},
-		"/schedules/{id}":            {"put"},
-		"/runs":                      {"get", "post"},
-		"/runs/{id}":                 {"get"},
-		"/runs/{id}/retry":           {"post"},
-		"/feed":                      {"get"},
-		"/articles/{id}":             {"get"},
-		"/articles/{id}/state":       {"patch"},
-		"/usage":                     {"get"},
-		"/providers":                 {"get"},
-		"/filtered":                  {"get"},
+		"/healthz":                          {"get"},
+		"/session":                          {"get", "post", "delete"},
+		"/topics":                           {"get", "post"},
+		"/topics/{id}":                      {"patch"},
+		"/topic-drafts":                     {"post"},
+		"/sources/preview":                  {"post"},
+		"/sources":                          {"get"},
+		"/topics/{id}/subscriptions":        {"post"},
+		"/subscriptions/{id}":               {"patch"},
+		"/schedules":                        {"get"},
+		"/schedules/{id}":                   {"put"},
+		"/runs":                             {"get", "post"},
+		"/runs/{id}":                        {"get"},
+		"/runs/{id}/retry":                  {"post"},
+		"/feed":                             {"get"},
+		"/articles/{id}":                    {"get"},
+		"/articles/{id}/state":              {"patch"},
+		"/usage":                            {"get"},
+		"/providers":                        {"get"},
+		"/filtered":                         {"get"},
+		"/filtered/{id}/restore":            {"post"},
+		"/sources/{id}/rules":               {"get", "post"},
+		"/sources/{id}/rules/preview":       {"post"},
+		"/sources/{id}/rules/repair":        {"post"},
+		"/sources/{id}/rules/rollback":      {"post"},
+		"/source-candidates":                {"get"},
+		"/source-candidates/{id}":           {"patch"},
+		"/source-candidates/{id}/subscribe": {"post"},
+		"/schedules/preview":                {"post"},
+		"/search":                           {"get"},
 	}
 	if len(doc.Paths) != len(expected) {
 		t.Fatalf("openapi paths=%d want=%d", len(doc.Paths), len(expected))

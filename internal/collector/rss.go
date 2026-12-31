@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -33,13 +34,16 @@ func Canonical(raw string) (string, error) {
 	u.Host = strings.ToLower(u.Host)
 	q := u.Query()
 	for k := range q {
-		if strings.HasPrefix(strings.ToLower(k), "utm_") || k == "fbclid" || k == "gclid" {
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, "utm_") || trackingParams[lk] {
 			q.Del(k)
 		}
 	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
+
+var trackingParams = map[string]bool{"fbclid": true, "gclid": true, "dclid": true, "msclkid": true, "yclid": true, "mc_cid": true, "mc_eid": true, "igshid": true, "spm": true, "ref": true, "ref_src": true, "source": true, "_hsenc": true, "_hsmi": true, "mkt_tok": true, "si": true}
 
 var denied = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "::/96", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8"}
 
@@ -108,19 +112,28 @@ func NewClient() *http.Client {
 }
 
 type Item struct {
-	Key       string     `json:"external_key"`
-	URL       string     `json:"url"`
-	Title     string     `json:"title"`
-	Published *time.Time `json:"published_at"`
-	Authors   []string   `json:"authors"`
-	Text      string     `json:"-"`
+	Key         string     `json:"external_key"`
+	URL         string     `json:"url"`
+	Title       string     `json:"title"`
+	Published   *time.Time `json:"published_at"`
+	Updated     *time.Time `json:"updated_at,omitempty"`
+	Authors     []string   `json:"authors"`
+	Language    string     `json:"language,omitempty"`
+	Text        string     `json:"-"`
+	Fingerprint string     `json:"-"`
 }
 type Page struct {
-	Items       []Item   `json:"items"`
-	ETag        string   `json:"etag"`
-	Modified    string   `json:"modified"`
-	NotModified bool     `json:"not_modified"`
-	Warnings    []string `json:"warnings"`
+	Items         []Item          `json:"items"`
+	ETag          string          `json:"etag"`
+	Modified      string          `json:"modified"`
+	NotModified   bool            `json:"not_modified"`
+	Warnings      []string        `json:"warnings"`
+	NextCursor    string          `json:"next_cursor,omitempty"`
+	Done          bool            `json:"done"`
+	CoverageStart *time.Time      `json:"coverage_start,omitempty"`
+	CoverageEnd   *time.Time      `json:"coverage_end,omitempty"`
+	Fingerprint   string          `json:"fingerprint,omitempty"`
+	Rules         json.RawMessage `json:"rules,omitempty"`
 }
 type HTTPError struct {
 	Status int
@@ -169,7 +182,11 @@ func (r *RSS) Fetch(ctx context.Context, address, etag, modified string) (Page, 
 	if err != nil || len(data) > MaxBytes {
 		return p, errors.New("source_size_limit")
 	}
-	p, err = Parse(data, resp.Request.URL.String())
+	base := address
+	if resp.Request != nil && resp.Request.URL != nil {
+		base = resp.Request.URL.String()
+	}
+	p, err = Parse(data, base)
 	p.ETag = resp.Header.Get("ETag")
 	p.Modified = resp.Header.Get("Last-Modified")
 	return p, err
@@ -238,7 +255,7 @@ func Parse(data []byte, base string) (Page, error) {
 		if key == "" {
 			key = canonical
 		}
-		p.Items = append(p.Items, Item{key, canonical, Text(title), date(published), authors, Text(text)})
+		p.Items = append(p.Items, Item{Key: key, URL: canonical, Title: Text(title), Published: date(published), Authors: authors, Text: Text(text)})
 	}
 	switch doc.XMLName.Local {
 	case "rss":
@@ -287,5 +304,6 @@ func Parse(data []byte, base string) (Page, error) {
 	if len(p.Items) > 1000 {
 		return p, errors.New("source_item_limit")
 	}
+	p.Done = true
 	return p, nil
 }

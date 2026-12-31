@@ -1,6 +1,6 @@
 # Info Radar
 
-单用户信息雷达。当前完成 **M1 最小阅读流程**：管理员会话、主题、RSS/Atom 试采与订阅、服务器定时采集、DeepSeek 双语分析与评分、调用计量、双栏阅读 Feed、阅读/收藏持久化、失败重试与运行中心。
+单用户信息雷达。当前完成 **M2 来源与发现**：在 M1 最小阅读流程之上，支持 RSS/Atom、静态网页声明式规则、arXiv、学术目录（DBLP/VLDB/SIGMOD）、GitHub、Hacker News，规则预览/自动修复/回滚，来源发现候选，按主题授权的主动搜索与多轮查询，历史回溯，多字段组合检索和过滤恢复。
 
 ## 环境要求
 
@@ -31,6 +31,7 @@ cp .env.example .env
 - `DEEPSEEK_API_KEY_FILE`：本机密钥文件绝对路径
 - `DEEPSEEK_MODEL`：默认 `deepseek-flash`
 - `MODEL_PRICE_FILE`：价格快照文件，例如 `deploy/deepseek-prices.example.json`
+- 可选：`BRAVE_API_KEY_FILE` / `TAVILY_API_KEY_FILE`（搜索服务密钥文件）、`GITHUB_TOKEN_FILE`（提高 GitHub API 限额）
 
 ### 3. 构建前端
 
@@ -88,12 +89,15 @@ curl http://127.0.0.1:8080/healthz
 | `DEEPSEEK_API_KEY_FILE` | DeepSeek 密钥文件路径 |
 | `DEEPSEEK_MODEL` | DeepSeek 模型标识 |
 | `MODEL_PRICE_FILE` | 调用计费价格快照 JSON |
+| `BRAVE_API_KEY_FILE` | Brave Search API 密钥文件；未配置时该搜索服务不可用 |
+| `TAVILY_API_KEY_FILE` | Tavily Search API 密钥文件；未配置时该搜索服务不可用 |
+| `GITHUB_TOKEN_FILE` | 可选 GitHub Token 文件，用于公开仓库 Release/Commit 抓取 |
 
 ## 测试与验收
 
 ### Go 单元与数据库集成测试
 
-使用独立的空测试库，测试会覆盖并发迁移、会话、主题、RSS 订阅、Worker、分析失败重试、重复采集、跨主题分析复用、旧 Worker fencing、Feed 与用量：
+使用独立的空测试库，测试会覆盖并发迁移、会话、主题、RSS 订阅、Worker、分析失败重试、重复采集、跨主题分析复用、旧 Worker fencing、Feed 与用量，以及 M2 的多来源样本与失败用例、声明式规则建议/修复/回滚、搜索 Provider 授权路由与多轮上限、来源发现需人工确认、回溯不推进增量游标、历史检索与过滤恢复：
 
 ```sh
 set -a; source .env; set +a
@@ -151,4 +155,12 @@ M1 实际接口维护在 [`design/contracts/openapi.json`](design/contracts/open
 
 ## 当前范围
 
-已实现路线图 M1；M2–M5（更多来源与发现、个性化与搜索、每日精选/简报、完整运行恢复与多模型等）尚未实现。
+已实现路线图 M1、M2；M3–M5（个性化阅读与事件关联、每日精选/简报、完整运行恢复与多模型等）尚未实现。
+
+### M2 使用说明
+
+- 在“信息源”选择来源类型后试采。静态网页可留空规则让系统给出声明式规则建议，确认后再订阅；规则支持预览、手动应用、自动修复与回滚。
+- 在“主题与设置”编辑主题的主动搜索模式（关闭/静态/动态/多轮）、允许的搜索服务、静态查询与搜索时间窗；未授权的搜索服务不会收到任何调用。
+- “立即发现”会运行来源发现并生成候选，候选出现在“信息源”页，只有点击“试采并订阅”后才会创建订阅。
+- “历史回溯”按指定区间补采，文章标记为回溯；回溯任务不会推进日常订阅的增量游标。
+- 导航“搜索”支持按关键词、主题、标签、作者、来源、阅读/收藏状态、回溯/搜索标记、时间区间和评分组合检索；“运行中心”的过滤记录可恢复误过滤文章。

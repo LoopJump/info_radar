@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"info-radar/internal/auth"
 	"info-radar/internal/collector"
+	"info-radar/internal/search"
 	"info-radar/internal/store"
 	"io"
 	"net"
@@ -32,9 +33,32 @@ type Server struct {
 	DB     *sql.DB
 	Config Config
 	RSS    *collector.RSS
+	Engine *collector.Engine
+	Search *search.Registry
 }
 
-func New(db *sql.DB, c Config) *Server { return &Server{db, c, collector.New()} }
+func New(db *sql.DB, c Config) *Server {
+	rss := collector.New()
+	engine := collector.NewEngineWithClient(rss.Client)
+	engine.GitHubTokenFile = os.Getenv("GITHUB_TOKEN_FILE")
+	return &Server{DB: db, Config: c, RSS: rss, Engine: engine, Search: search.NewRegistryFromEnv()}
+}
+
+func (s *Server) collectorEngine() *collector.Engine {
+	token := ""
+	if s.Engine != nil {
+		token = s.Engine.GitHubTokenFile
+	}
+	if s.RSS != nil {
+		e := collector.NewEngineWithClient(s.RSS.Client)
+		e.GitHubTokenFile = token
+		return e
+	}
+	if s.Engine != nil {
+		return s.Engine
+	}
+	return collector.NewEngine()
+}
 
 func keyFileConfigured(path string) bool {
 	if path == "" {

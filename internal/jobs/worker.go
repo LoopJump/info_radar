@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"info-radar/internal/collector"
 	"info-radar/internal/model"
+	"info-radar/internal/search"
 	"log"
 	"math/rand"
 	"sync"
@@ -17,8 +18,28 @@ import (
 type Worker struct {
 	DB      *sql.DB
 	RSS     *collector.RSS
+	Engine  *collector.Engine
+	Search  *search.Registry
 	Gateway *model.Gateway
 }
+
+func (w *Worker) collectorEngine() *collector.Engine {
+	if w.Engine != nil {
+		return w.Engine
+	}
+	if w.RSS != nil {
+		return collector.NewEngineWithClient(w.RSS.Client)
+	}
+	return collector.NewEngine()
+}
+
+func (w *Worker) searchRegistry() *search.Registry {
+	if w.Search != nil {
+		return w.Search
+	}
+	return search.NewRegistryFromEnv()
+}
+
 type Run struct {
 	ID, Topic, Kind string
 	Params          json.RawMessage
@@ -70,19 +91,19 @@ func (w *Worker) Schedule(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT s.id,s.topic_id,s.next_run_at,s.interval_minutes FROM schedule s JOIN topic t ON t.id=s.topic_id WHERE s.enabled AND t.enabled AND s.next_run_at<=now() ORDER BY s.next_run_at FOR UPDATE OF s SKIP LOCKED LIMIT 100`)
+	rows, err := tx.QueryContext(ctx, `SELECT s.id,s.topic_id,s.kind,s.next_run_at,s.interval_minutes FROM schedule s JOIN topic t ON t.id=s.topic_id WHERE s.enabled AND t.enabled AND s.next_run_at<=now() ORDER BY s.next_run_at FOR UPDATE OF s SKIP LOCKED LIMIT 100`)
 	if err != nil {
 		return err
 	}
 	type due struct {
-		id, topic string
-		at        time.Time
-		minutes   int
+		id, topic, kind string
+		at              time.Time
+		minutes         int
 	}
 	list := []due{}
 	for rows.Next() {
 		var d due
-		if err := rows.Scan(&d.id, &d.topic, &d.at, &d.minutes); err != nil {
+		if err := rows.Scan(&d.id, &d.topic, &d.kind, &d.at, &d.minutes); err != nil {
 			rows.Close()
 			return err
 		}
@@ -95,7 +116,7 @@ func (w *Worker) Schedule(ctx context.Context) error {
 	}
 	now := time.Now()
 	for _, d := range list {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run(topic_id,kind,schedule_id,scheduled_at) VALUES($1,'subscription',$2,$3) ON CONFLICT(schedule_id,scheduled_at) DO NOTHING`, d.topic, d.id, d.at); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run(topic_id,kind,schedule_id,scheduled_at) VALUES($1,$2,$3,$4) ON CONFLICT(schedule_id,scheduled_at) DO NOTHING`, d.topic, d.kind, d.id, d.at); err != nil {
 			return err
 		}
 		interval := time.Duration(d.minutes) * time.Minute
@@ -176,11 +197,18 @@ func (w *Worker) Execute(parent context.Context, r Run) {
 	}()
 	var result any
 	var err error
-	if r.Kind == "topic_draft" {
+	switch r.Kind {
+	case "topic_draft":
 		result, err = w.draft(ctx, r)
-	} else if r.Kind == "subscription" {
+	case "subscription":
 		result, err = w.collect(ctx, r)
-	} else {
+	case "backfill":
+		result, err = w.backfill(ctx, r)
+	case "search":
+		result, err = w.runSearch(ctx, r, false)
+	case "discovery":
+		result, err = w.runSearch(ctx, r, true)
+	default:
 		err = errors.New("unsupported_task")
 	}
 	if ctx.Err() == nil {
@@ -258,7 +286,7 @@ func retryable(err error) bool {
 		return classified.Retryable()
 	}
 	text := err.Error()
-	for _, s := range []string{"not configured", "HTTP status 401", "HTTP status 402", "HTTP status 403", "schema_invalid", "no_evidence", "invalid_feed", "invalid_rss", "unsupported_feed", "blocked_private", "source_http_4"} {
+	for _, s := range []string{"not configured", "HTTP status 401", "HTTP status 402", "HTTP status 403", "schema_invalid", "no_evidence", "invalid_feed", "invalid_rss", "unsupported_feed", "blocked_private", "source_http_4", "web_rules_unmatched", "invalid_web_rules", "search_provider_not_configured", "unsupported_connector"} {
 		if contains(text, s) {
 			return false
 		}

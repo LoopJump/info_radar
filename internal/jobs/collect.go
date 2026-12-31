@@ -13,16 +13,59 @@ import (
 )
 
 type subscription struct {
-	ID, Source, URL string
-	Days            int
-	Created         time.Time
-	Initialized     bool
-	Baseline        []string
-	Checkpoint      struct {
-		ETag     string `json:"etag"`
-		Modified string `json:"modified"`
-		Count    int    `json:"count"`
+	ID, Source, URL, Connector string
+	Config                     json.RawMessage
+	Rules                      json.RawMessage
+	RuleVersion                int
+	Days                       int
+	Created                    time.Time
+	Initialized                bool
+	Baseline                   []string
+	Checkpoint                 struct {
+		ETag        string `json:"etag"`
+		Modified    string `json:"modified"`
+		Fingerprint string `json:"fingerprint"`
+		Cursor      string `json:"cursor"`
+		Count       int    `json:"count"`
 	}
+}
+
+func (w *Worker) loadSubscriptions(ctx context.Context, topic, subscriptionID, sourceID string) ([]subscription, error) {
+	rows, err := w.DB.QueryContext(ctx, `SELECT ts.id,ts.source_id,s.canonical_url,s.connector,coalesce(s.config,'{}'::jsonb),coalesce(sr.rules,'{}'::jsonb),coalesce(sr.version,0),ts.initial_days,ts.created_at,ts.initialized,ts.baseline_keys,coalesce(ts.checkpoint,'{}') FROM topic_source ts JOIN source s ON s.id=ts.source_id JOIN topic t ON t.id=ts.topic_id LEFT JOIN LATERAL (SELECT rules,version FROM source_rule WHERE source_id=s.id AND active ORDER BY version DESC LIMIT 1) sr ON true WHERE ts.topic_id=$1 AND ts.enabled AND t.enabled AND ($2='' OR ts.id::text=$2) AND ($3='' OR ts.source_id::text=$3) ORDER BY ts.id`, topic, subscriptionID, sourceID)
+	if err != nil {
+		return nil, errors.New("subscriptions_unavailable")
+	}
+	defer rows.Close()
+	subs := []subscription{}
+	for rows.Next() {
+		var s subscription
+		var baseline, checkpoint []byte
+		if err := rows.Scan(&s.ID, &s.Source, &s.URL, &s.Connector, &s.Config, &s.Rules, &s.RuleVersion, &s.Days, &s.Created, &s.Initialized, &baseline, &checkpoint); err != nil {
+			return nil, errors.New("subscriptions_unavailable")
+		}
+		_ = json.Unmarshal(baseline, &s.Baseline)
+		_ = json.Unmarshal(checkpoint, &s.Checkpoint)
+		subs = append(subs, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.New("subscriptions_unavailable")
+	}
+	return subs, nil
+}
+
+type topicInfo struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Config      json.RawMessage `json:"config"`
+}
+
+func (w *Worker) loadTopic(ctx context.Context, id string) (topicInfo, error) {
+	var topic topicInfo
+	err := w.DB.QueryRowContext(ctx, `SELECT name,description,config FROM topic WHERE id=$1`, id).Scan(&topic.Name, &topic.Description, &topic.Config)
+	if err != nil {
+		return topic, errors.New("topic_unavailable")
+	}
+	return topic, nil
 }
 
 func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
@@ -32,34 +75,13 @@ func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
 	if json.Unmarshal(r.Params, &params) != nil {
 		return nil, errors.New("invalid_task")
 	}
-	rows, err := w.DB.QueryContext(ctx, `SELECT ts.id,ts.source_id,s.canonical_url,ts.initial_days,ts.created_at,ts.initialized,ts.baseline_keys,coalesce(ts.checkpoint,'{}') FROM topic_source ts JOIN source s ON s.id=ts.source_id JOIN topic t ON t.id=ts.topic_id WHERE ts.topic_id=$1 AND ts.enabled AND t.enabled AND ($2='' OR ts.id::text=$2) ORDER BY ts.id`, r.Topic, params.Subscription)
+	subs, err := w.loadSubscriptions(ctx, r.Topic, params.Subscription, "")
 	if err != nil {
-		return nil, errors.New("subscriptions_unavailable")
+		return nil, err
 	}
-	subs := []subscription{}
-	for rows.Next() {
-		var s subscription
-		var baseline, checkpoint []byte
-		if err := rows.Scan(&s.ID, &s.Source, &s.URL, &s.Days, &s.Created, &s.Initialized, &baseline, &checkpoint); err != nil {
-			rows.Close()
-			return nil, errors.New("subscriptions_unavailable")
-		}
-		_ = json.Unmarshal(baseline, &s.Baseline)
-		_ = json.Unmarshal(checkpoint, &s.Checkpoint)
-		subs = append(subs, s)
-	}
-	err = rows.Err()
-	rows.Close()
+	topic, err := w.loadTopic(ctx, r.Topic)
 	if err != nil {
-		return nil, errors.New("subscriptions_unavailable")
-	}
-	var topic struct {
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Config      json.RawMessage `json:"config"`
-	}
-	if err := w.DB.QueryRowContext(ctx, `SELECT name,description,config FROM topic WHERE id=$1`, r.Topic).Scan(&topic.Name, &topic.Description, &topic.Config); err != nil {
-		return nil, errors.New("topic_unavailable")
+		return nil, err
 	}
 	failed, totalReady := 0, 0
 	canRetry := false
@@ -82,34 +104,87 @@ func (w *Worker) collect(ctx context.Context, r Run) (any, error) {
 				retryDelay = advised.RetryAfter()
 			}
 		}
-		tx, err := w.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, errors.New("step_save_failed")
-		}
-		if err := Fence(ctx, tx, r); err != nil {
-			tx.Rollback()
+		if err := w.saveStep(ctx, r, s, status, ready, errorCode, true); err != nil {
 			return nil, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO run_step(run_id,source_id,status,count,error_code) VALUES($1,$2,$3,$4,$5)`, r.ID, s.Source, status, ready, errorCode)
-		if err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE topic_source SET last_error=$1 WHERE id=$2`, errorCode, s.ID)
-		}
-		if err != nil {
-			tx.Rollback()
-			return nil, errors.New("step_save_failed")
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, errors.New("step_save_failed")
-		}
 	}
-	result := map[string]any{"sources": len(subs), "succeeded_sources": len(subs) - failed, "failed_sources": failed, "processed": totalReady, "coverage_note": "RSS/Atom 仅覆盖当前来源可提供的条目；没有正文证据的条目保持待处理"}
+	result := map[string]any{"sources": len(subs), "succeeded_sources": len(subs) - failed, "failed_sources": failed, "processed": totalReady, "coverage_note": "仅覆盖各来源当前可提供的条目；没有证据的条目保持待处理，历史完整性取决于来源能力"}
 	if failed > 0 {
 		return result, &partialError{Failed: failed, Total: len(subs), Retry: canRetry, Delay: retryDelay}
 	}
 	return result, nil
 }
+
+func (w *Worker) saveStep(ctx context.Context, r Run, s subscription, status string, count int, errorCode any, updateSource bool) error {
+	tx, err := w.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.New("step_save_failed")
+	}
+	defer tx.Rollback()
+	if err := Fence(ctx, tx, r); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO run_step(run_id,source_id,status,count,error_code) VALUES($1,$2,$3,$4,$5)`, r.ID, s.Source, status, count, errorCode); err != nil {
+		return errors.New("step_save_failed")
+	}
+	if updateSource {
+		if _, err := tx.ExecContext(ctx, `UPDATE topic_source SET last_error=$1 WHERE id=$2`, errorCode, s.ID); err != nil {
+			return errors.New("step_save_failed")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.New("step_save_failed")
+	}
+	return nil
+}
+
+func (w *Worker) fetchSubscription(ctx context.Context, s subscription, etag, modified string) (collector.Page, error) {
+	engine := w.collectorEngine()
+	req := collector.Request{Connector: s.Connector, URL: s.URL, Rules: s.Rules, Config: s.Config, ETag: etag, Modified: modified, Cursor: s.Checkpoint.Cursor, Limit: 100}
+	page, err := engine.Fetch(ctx, req)
+	if err != nil && s.Connector == "web" && (strings.Contains(err.Error(), "web_rules_unmatched") || strings.Contains(err.Error(), "invalid_web_rules")) {
+		if repaired, repairErr := w.repairWeb(ctx, s); repairErr == nil {
+			s.Rules = repaired
+			page, err = engine.Fetch(ctx, collector.Request{Connector: s.Connector, URL: s.URL, Rules: s.Rules, Config: s.Config, Limit: 100})
+		}
+	}
+	return page, err
+}
+
+func (w *Worker) repairWeb(ctx context.Context, s subscription) (json.RawMessage, error) {
+	if s.Connector != "web" || s.RuleVersion == 0 {
+		return nil, errors.New("web_rules_unmatched")
+	}
+	oldRules, err := collector.ValidateWebRules(s.Rules)
+	if err != nil {
+		return nil, err
+	}
+	newRules, validation, err := w.collectorEngine().RepairWeb(ctx, s.URL, oldRules)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := json.Marshal(newRules)
+	valRaw, _ := json.Marshal(validation)
+	tx, err := w.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.New("rule_repair_failed")
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE source_rule SET active=false WHERE source_id=$1 AND active`, s.Source); err != nil {
+		return nil, errors.New("rule_repair_failed")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO source_rule(source_id,version,rules,validation,active) VALUES($1,$2,$3,$4,true)`, s.Source, s.RuleVersion+1, string(raw), string(valRaw)); err != nil {
+		return nil, errors.New("rule_repair_failed")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, errors.New("rule_repair_failed")
+	}
+	s.RuleVersion++
+	return raw, nil
+}
+
 func (w *Worker) source(ctx context.Context, r Run, s subscription, topic any) (int, error) {
-	etag, modified := s.Checkpoint.ETag, s.Checkpoint.Modified
+	etag, modified, fingerprint := s.Checkpoint.ETag, s.Checkpoint.Modified, s.Checkpoint.Fingerprint
 	var pending bool
 	if err := w.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM topic_article ta JOIN occurrence o ON o.article_id=ta.article_id WHERE ta.topic_id=$1 AND o.source_id=$2 AND ta.visibility='pending')`, r.Topic, s.Source).Scan(&pending); err != nil {
 		return 0, errors.New("pending_lookup_failed")
@@ -117,16 +192,30 @@ func (w *Worker) source(ctx context.Context, r Run, s subscription, topic any) (
 	if pending {
 		etag = ""
 		modified = ""
+		fingerprint = ""
 	}
-	page, err := w.RSS.Fetch(ctx, s.URL, etag, modified)
+	page, err := w.fetchSubscription(ctx, s, etag, modified)
 	if err != nil {
 		return 0, err
 	}
-	if page.NotModified {
-		return 0, w.checkpoint(ctx, r, s, s.Checkpoint.ETag, s.Checkpoint.Modified, s.Checkpoint.Count)
+	if page.NotModified || (page.Fingerprint != "" && page.Fingerprint == fingerprint && !pending) {
+		return 0, w.checkpoint(ctx, r, s, page.ETag, page.Modified, s.Checkpoint.Count, page.Fingerprint)
 	}
 	if len(page.Items) == 0 && s.Checkpoint.Count > 0 {
-		return 0, errors.New("source_unexpected_empty")
+		if s.Connector == "web" && s.RuleVersion > 0 {
+			if repaired, repairErr := w.repairWeb(ctx, s); repairErr == nil {
+				s.Rules = repaired
+				page, err = w.collectorEngine().Fetch(ctx, collector.Request{Connector: s.Connector, URL: s.URL, Rules: s.Rules, Config: s.Config, Limit: 100})
+				if err != nil {
+					return 0, err
+				}
+			} else {
+				return 0, errors.New("web_rules_unmatched")
+			}
+		}
+		if len(page.Items) == 0 {
+			return 0, errors.New("source_unexpected_empty")
+		}
 	}
 	baseline := map[string]bool{}
 	for _, k := range s.Baseline {
@@ -147,43 +236,13 @@ func (w *Worker) source(ctx context.Context, r Run, s subscription, topic any) (
 		}
 		eligible = append(eligible, item)
 	}
-	// Register metadata before external calls. Cursor is advanced only after all eligible items are handled.
-	tx, err := w.DB.BeginTx(ctx, nil)
+	origin := "subscription"
+	if !s.Initialized && s.Days > 0 {
+		origin = "backfill"
+	}
+	ids, err := w.ingestPage(ctx, r, s.Source, eligible, origin, r.ID)
 	if err != nil {
-		return 0, errors.New("ingest_begin_failed")
-	}
-	defer tx.Rollback()
-	if err := Fence(ctx, tx, r); err != nil {
 		return 0, err
-	}
-	ids := make([]string, len(eligible))
-	for i, item := range eligible {
-		var id string
-		err := tx.QueryRowContext(ctx, `SELECT article_id FROM occurrence WHERE source_id=$1 AND external_key=$2`, s.Source, item.Key).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(ctx, `INSERT INTO article(canonical_url,title_original,authors,published_at) VALUES($1,$2,$3,$4) ON CONFLICT(canonical_url) DO UPDATE SET canonical_url=excluded.canonical_url RETURNING id`, item.URL, item.Title, pq.Array(item.Authors), item.Published).Scan(&id)
-		}
-		if err != nil {
-			return 0, errors.New("article_save_failed")
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO occurrence(article_id,source_id,external_key,original_url,run_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(source_id,external_key) DO NOTHING`, id, s.Source, item.Key, item.URL, r.ID); err != nil {
-			return 0, errors.New("occurrence_save_failed")
-		}
-		// A concurrent subscription can have committed the source key first; use its authoritative article.
-		if err := tx.QueryRowContext(ctx, `SELECT article_id FROM occurrence WHERE source_id=$1 AND external_key=$2`, s.Source, item.Key).Scan(&id); err != nil {
-			return 0, errors.New("occurrence_lookup_failed")
-		}
-		origin := "subscription"
-		if !s.Initialized && s.Days > 0 {
-			origin = "backfill"
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO topic_article(topic_id,article_id,origin) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, r.Topic, id, origin); err != nil {
-			return 0, errors.New("association_save_failed")
-		}
-		ids[i] = id
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, errors.New("ingest_commit_failed")
 	}
 	processed := 0
 	var firstErr error
@@ -205,9 +264,50 @@ func (w *Worker) source(ctx context.Context, r Run, s subscription, topic any) (
 	if firstErr != nil {
 		return processed, firstErr
 	}
-	return processed, w.checkpoint(ctx, r, s, page.ETag, page.Modified, len(page.Items))
+	return processed, w.checkpoint(ctx, r, s, page.ETag, page.Modified, len(page.Items), page.Fingerprint)
 }
-func (w *Worker) checkpoint(ctx context.Context, r Run, s subscription, etag, modified string, count int) error {
+
+func (w *Worker) ingestPage(ctx context.Context, r Run, sourceID string, items []collector.Item, origin, runID string) ([]string, error) {
+	tx, err := w.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.New("ingest_begin_failed")
+	}
+	defer tx.Rollback()
+	if err := Fence(ctx, tx, r); err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(items))
+	for i, item := range items {
+		var id string
+		err := tx.QueryRowContext(ctx, `SELECT article_id FROM occurrence WHERE source_id=$1 AND external_key=$2`, sourceID, item.Key).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			fp := item.Fingerprint
+			if fp == "" {
+				fp = collector.Fingerprint(item.Title, item.Text)
+			}
+			err = tx.QueryRowContext(ctx, `INSERT INTO article(canonical_url,title_original,authors,published_at,fingerprint) VALUES($1,$2,$3,$4,$5) ON CONFLICT(canonical_url) DO UPDATE SET canonical_url=excluded.canonical_url,fingerprint=coalesce(article.fingerprint,excluded.fingerprint) RETURNING id`, item.URL, item.Title, pq.Array(item.Authors), item.Published, fp).Scan(&id)
+		}
+		if err != nil {
+			return nil, errors.New("article_save_failed")
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO occurrence(article_id,source_id,external_key,original_url,run_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(source_id,external_key) DO NOTHING`, id, sourceID, item.Key, item.URL, runID); err != nil {
+			return nil, errors.New("occurrence_save_failed")
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT article_id FROM occurrence WHERE source_id=$1 AND external_key=$2`, sourceID, item.Key).Scan(&id); err != nil {
+			return nil, errors.New("occurrence_lookup_failed")
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO topic_article(topic_id,article_id,origin) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, r.Topic, id, origin); err != nil {
+			return nil, errors.New("association_save_failed")
+		}
+		ids[i] = id
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, errors.New("ingest_commit_failed")
+	}
+	return ids, nil
+}
+
+func (w *Worker) checkpoint(ctx context.Context, r Run, s subscription, etag, modified string, count int, fingerprint string) error {
 	tx, err := w.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return errors.New("checkpoint_begin_failed")
@@ -216,12 +316,106 @@ func (w *Worker) checkpoint(ctx context.Context, r Run, s subscription, etag, mo
 	if err := Fence(ctx, tx, r); err != nil {
 		return err
 	}
-	b, _ := json.Marshal(map[string]any{"etag": etag, "modified": modified, "count": count})
+	b, _ := json.Marshal(map[string]any{"etag": etag, "modified": modified, "fingerprint": fingerprint, "count": count})
 	if _, err := tx.ExecContext(ctx, `UPDATE topic_source SET checkpoint=$1,initialized=true,last_success_at=now(),last_error=NULL WHERE id=$2`, string(b), s.ID); err != nil {
 		return errors.New("checkpoint_save_failed")
 	}
 	return tx.Commit()
 }
+
+func (w *Worker) backfill(ctx context.Context, r Run) (any, error) {
+	var params struct {
+		Range struct {
+			Start time.Time `json:"start"`
+			End   time.Time `json:"end"`
+		} `json:"range"`
+		SourceID string `json:"source_id"`
+	}
+	if json.Unmarshal(r.Params, &params) != nil || params.Range.Start.IsZero() || params.Range.End.IsZero() || !params.Range.End.After(params.Range.Start) {
+		return nil, errors.New("invalid_backfill_range")
+	}
+	subs, err := w.loadSubscriptions(ctx, r.Topic, "", params.SourceID)
+	if err != nil {
+		return nil, err
+	}
+	topic, err := w.loadTopic(ctx, r.Topic)
+	if err != nil {
+		return nil, err
+	}
+	failed, processed := 0, 0
+	canRetry := false
+	var retryDelay time.Duration
+	for _, s := range subs {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		ready, sourceErr := w.backfillSource(ctx, r, s, topic, params.Range.Start, params.Range.End)
+		processed += ready
+		status := "succeeded"
+		var errorCode any
+		if sourceErr != nil {
+			failed++
+			status = "failed"
+			errorCode = sourceErr.Error()
+			canRetry = canRetry || retryable(sourceErr)
+			var advised interface{ RetryAfter() time.Duration }
+			if errors.As(sourceErr, &advised) && advised.RetryAfter() > retryDelay {
+				retryDelay = advised.RetryAfter()
+			}
+		}
+		if err := w.saveStep(ctx, r, s, status, ready, errorCode, false); err != nil {
+			return nil, err
+		}
+	}
+	result := map[string]any{"sources": len(subs), "succeeded_sources": len(subs) - failed, "failed_sources": failed, "processed": processed, "range_start": params.Range.Start, "range_end": params.Range.End, "coverage_note": "回溯仅使用来源当前可提供的条目，实际覆盖范围可能小于请求区间；回溯不推进日常增量游标"}
+	if failed > 0 {
+		return result, &partialError{Failed: failed, Total: len(subs), Retry: canRetry, Delay: retryDelay}
+	}
+	return result, nil
+}
+
+func (w *Worker) backfillSource(ctx context.Context, r Run, s subscription, topic any, start, end time.Time) (int, error) {
+	page, err := w.collectorEngine().Fetch(ctx, collector.Request{Connector: s.Connector, URL: s.URL, Rules: s.Rules, Config: s.Config, Since: &start, Until: &end, Limit: 100})
+	if err != nil {
+		return 0, err
+	}
+	eligible := []collector.Item{}
+	for _, item := range page.Items {
+		if collector.PublicURL(item.URL) != nil {
+			continue
+		}
+		if item.Published == nil || item.Published.Before(start) || !item.Published.Before(end) {
+			continue
+		}
+		eligible = append(eligible, item)
+	}
+	ids, err := w.ingestPage(ctx, r, s.Source, eligible, "backfill", r.ID)
+	if err != nil {
+		return 0, err
+	}
+	processed := 0
+	var firstErr error
+	for i, item := range eligible {
+		if ctx.Err() != nil {
+			return processed, ctx.Err()
+		}
+		if err := w.analyze(ctx, r, ids[i], item, topic); err != nil {
+			if firstErr == nil || retryable(err) {
+				firstErr = err
+			}
+			if errors.Is(err, ErrLease) {
+				return processed, err
+			}
+		} else {
+			processed++
+		}
+	}
+	if firstErr != nil {
+		return processed, firstErr
+	}
+	return processed, nil
+}
+
 func (w *Worker) analyze(ctx context.Context, r Run, id string, item collector.Item, topic any) error {
 	conn, err := w.DB.Conn(ctx)
 	if err != nil {
@@ -253,7 +447,7 @@ func (w *Worker) analyze(ctx context.Context, r Run, id string, item collector.I
 	if len(raw) == 0 || version.String != cacheVersion || model.ValidateAnalysis(raw) != nil {
 		text := strings.TrimSpace(item.Text)
 		if text == "" {
-			return errors.New("no_evidence: RSS 条目没有摘要，保留元数据等待后续采集")
+			return errors.New("no_evidence: 条目没有摘要，保留元数据等待后续采集")
 		}
 		runes := []rune(text)
 		if len(runes) > 12000 {

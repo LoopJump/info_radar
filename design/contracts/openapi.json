@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Info Radar M1 API",
-    "version": "0.3.0",
-    "description": "M1 最小阅读流程接口：会话、主题、RSS 试采与订阅、调度、任务、Feed、阅读状态、用量和模型配置。所有写请求校验 Origin 与 CSRF；需要幂等的写请求同时校验 Idempotency-Key。"
+    "title": "Info Radar M2 API",
+    "version": "0.4.0",
+    "description": "M2 来源与发现接口：在 M1 基础上增加静态网页、arXiv、学术目录、GitHub、Hacker News 试采，声明式规则预览/修复/回滚，来源发现候选，主动搜索路由与多轮，回溯任务，历史检索与过滤恢复。"
   },
   "servers": [
     {
@@ -875,6 +875,179 @@
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sources/{id}/rules": {
+      "get": {
+        "operationId": "listSourceRules",
+        "summary": "列出来源声明式规则版本",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "applySourceRules",
+        "summary": "验证并保存新的声明式规则版本",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sources/{id}/rules/preview": {
+      "post": {
+        "operationId": "previewSourceRules",
+        "summary": "预览声明式规则匹配结果",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sources/{id}/rules/repair": {
+      "post": {
+        "operationId": "repairSourceRules",
+        "summary": "自动修复并验证声明式规则",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sources/{id}/rules/rollback": {
+      "post": {
+        "operationId": "rollbackSourceRules",
+        "summary": "回滚到上一个声明式规则版本",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/source-candidates": {
+      "get": {
+        "operationId": "listSourceCandidates",
+        "summary": "查询来源发现候选",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/source-candidates/{id}": {
+      "patch": {
+        "operationId": "editSourceCandidate",
+        "summary": "忽略或恢复来源候选",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/source-candidates/{id}/subscribe": {
+      "post": {
+        "operationId": "subscribeSourceCandidate",
+        "summary": "确认订阅来源候选并创建采集任务",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/schedules/preview": {
+      "post": {
+        "operationId": "previewSchedule",
+        "summary": "预览调度下次运行时间",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/search": {
+      "get": {
+        "operationId": "searchArticles",
+        "summary": "按关键词、标签、作者、来源、时间、评分和反馈组合检索",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/filtered/{id}/restore": {
+      "post": {
+        "operationId": "restoreFilteredArticle",
+        "summary": "恢复被过滤的文章关联",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "200": {
+            "description": "OK"
           },
           "default": {
             "$ref": "#/components/responses/Error"

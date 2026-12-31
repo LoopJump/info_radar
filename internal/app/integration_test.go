@@ -10,6 +10,7 @@ import (
 	"info-radar/internal/collector"
 	"info-radar/internal/jobs"
 	"info-radar/internal/model"
+	"info-radar/internal/search"
 	"info-radar/internal/testutil"
 	"io"
 	"net/http"
@@ -21,22 +22,45 @@ import (
 )
 
 type fakeModel struct {
-	mu    sync.Mutex
-	calls int
+	mu              sync.Mutex
+	calls           int
+	planResponses   []string
+	planIndex       int
+	relevanceScores []float64
+	relevanceIndex  int
 }
 
 func (f *fakeModel) Complete(ctx context.Context, instruction string, input any) (model.Result, error) {
 	f.mu.Lock()
 	f.calls++
-	f.mu.Unlock()
 	n := 10
 	content := `{"title_zh":"数据库研究","summary_zh":"研究描述了一种数据库方法。","labels":["Paper"],"importance":80,"quality":75,"reason":"摘要提供方法说明","evidence":[1],"basis":"abstract"}`
-	if strings.Contains(instruction, "relevance") {
-		content = `{"relevance":90,"reason":"符合数据库主题","confidence":0.95}`
-	}
-	if strings.Contains(instruction, "interests") {
+	if strings.Contains(instruction, "queries") {
+		if len(f.planResponses) > 0 {
+			idx := f.planIndex
+			if idx >= len(f.planResponses) {
+				idx = len(f.planResponses) - 1
+			}
+			content = f.planResponses[idx]
+			f.planIndex++
+		} else {
+			content = `{"queries":[]}`
+		}
+	} else if strings.Contains(instruction, "relevance") {
+		score := 90.0
+		if len(f.relevanceScores) > 0 {
+			idx := f.relevanceIndex
+			if idx >= len(f.relevanceScores) {
+				idx = len(f.relevanceScores) - 1
+			}
+			score = f.relevanceScores[idx]
+			f.relevanceIndex++
+		}
+		content = fmt.Sprintf(`{"relevance":%v,"reason":"符合数据库主题","confidence":0.95}`, score)
+	} else if strings.Contains(instruction, "interests") {
 		content = `{"interests":["Database"],"exclude":[],"questions":[]}`
 	}
+	f.mu.Unlock()
 	return model.Result{Content: json.RawMessage(content), Model: "fixture", Usage: &model.Usage{Prompt: &n, Completion: &n}, Latency: time.Millisecond}, nil
 }
 
@@ -99,7 +123,9 @@ func setup(t *testing.T) (*harness, *jobs.Worker, *fakeModel) {
 	})}
 	s.RSS = rss
 	fake := &fakeModel{}
-	w := &jobs.Worker{DB: db, RSS: rss, Gateway: &model.Gateway{DB: db, Client: fake, Model: "fixture"}}
+	reg := search.NewRegistry()
+	s.Search = reg
+	w := &jobs.Worker{DB: db, RSS: rss, Search: reg, Gateway: &model.Gateway{DB: db, Client: fake, Model: "fixture"}}
 	h := &harness{t: t, s: s, db: db}
 	h.call("POST", "/session", map[string]string{"password": "test password long enough"}, 200)
 	return h, w, fake
