@@ -1,0 +1,154 @@
+# Info Radar
+
+单用户信息雷达。当前完成 **M1 最小阅读流程**：管理员会话、主题、RSS/Atom 试采与订阅、服务器定时采集、DeepSeek 双语分析与评分、调用计量、双栏阅读 Feed、阅读/收藏持久化、失败重试与运行中心。
+
+## 环境要求
+
+- Go 1.19+（依赖已放在 `third_party/`，可离线构建）
+- PostgreSQL 15+
+- Node.js 20+（仅构建前端与运行浏览器测试需要）
+- DeepSeek API 密钥文件（只通过文件路径引用，不写入代码或日志）
+
+## 快速开始
+
+### 1. 准备数据库
+
+```sh
+createdb -O radar info_radar
+```
+
+### 2. 配置环境变量
+
+```sh
+cp .env.example .env
+```
+
+编辑 `.env`，至少设置：
+
+- `DATABASE_URL`：PostgreSQL 连接串
+- `PUBLIC_ORIGIN`：浏览器访问来源，例如 `http://127.0.0.1:8080`
+- `DEV_INSECURE_COOKIE=true`：仅用于本机回环 HTTP 开发；HTTPS 部署必须设为 `false`
+- `DEEPSEEK_API_KEY_FILE`：本机密钥文件绝对路径
+- `DEEPSEEK_MODEL`：默认 `deepseek-flash`
+- `MODEL_PRICE_FILE`：价格快照文件，例如 `deploy/deepseek-prices.example.json`
+
+### 3. 构建前端
+
+```sh
+cd web
+npm ci
+npm run build
+cd ..
+```
+
+### 4. 构建、迁移并初始化管理员
+
+```sh
+GOCACHE=/tmp/info-radar-go-cache go build -o bin/radar ./cmd/radar
+set -a; source .env; set +a
+bin/radar migrate
+```
+
+准备一个权限为 `0600` 的口令文件，然后初始化管理员（重复初始化会失败，重置使用 `reset-admin`，会撤销全部会话）：
+
+```sh
+install -m 600 /dev/null .local/admin-password
+# 用编辑器或安全方式写入至少 12 字节的管理员口令，不要提交到 Git
+bin/radar init-admin --password-file .local/admin-password
+```
+
+### 5. 启动 API 与 Worker
+
+```sh
+./scripts/dev.sh
+```
+
+脚本会构建 `bin/radar` 并同时启动 `api` 与 `worker`。也可以分开启动：
+
+```sh
+bin/radar api
+bin/radar worker
+```
+
+健康检查：
+
+```sh
+curl http://127.0.0.1:8080/healthz
+```
+
+## 配置项
+
+| 变量 | 说明 |
+|---|---|
+| `DATABASE_URL` | PostgreSQL 连接串 |
+| `HTTP_ADDR` | API 监听地址，默认 `127.0.0.1:8080` |
+| `PUBLIC_ORIGIN` | 允许的浏览器 Origin，必须无路径；HTTPS 部署使用 `https://...` |
+| `DEV_INSECURE_COOKIE` | 仅回环开发地址允许 `true` |
+| `WEB_DIR` | 前端静态文件目录，默认 `web/dist` |
+| `DEEPSEEK_API_KEY_FILE` | DeepSeek 密钥文件路径 |
+| `DEEPSEEK_MODEL` | DeepSeek 模型标识 |
+| `MODEL_PRICE_FILE` | 调用计费价格快照 JSON |
+
+## 测试与验收
+
+### Go 单元与数据库集成测试
+
+使用独立的空测试库，测试会覆盖并发迁移、会话、主题、RSS 订阅、Worker、分析失败重试、重复采集、跨主题分析复用、旧 Worker fencing、Feed 与用量：
+
+```sh
+set -a; source .env; set +a
+TEST_DATABASE_URL="${DATABASE_URL%/*}/info_radar_test?sslmode=disable" \
+  GOCACHE=/tmp/info-radar-go-cache \
+  go test -count=1 ./cmd/... ./internal/... ./migrations/...
+```
+
+### 前端构建
+
+```sh
+cd web && npm run build
+```
+
+### 真实浏览器端到端验收
+
+先启动服务（`./scripts/dev.sh`），确保 `.local/admin-password` 或 `E2E_PASSWORD_FILE` 可用，并已安装 Chromium：
+
+```sh
+cd web && npx playwright install chromium && cd ..
+./scripts/e2e.sh
+```
+
+脚本会通过真实浏览器完成：登录、创建主题、试采并订阅 RSS、等待 Worker 调用真实 DeepSeek、验证 Feed 中双语文章、收藏与已读在刷新后保留、收藏页、用量页、运行中心、立即采集不重复入库/不重复计费、390px 窄屏布局与注销。
+
+可选变量：
+
+- `E2E_BASE_URL`：默认 `http://127.0.0.1:8080`
+- `E2E_PASSWORD` / `E2E_PASSWORD_FILE`：管理员口令来源
+- `E2E_FEED_URL`：覆盖默认 RSS 样本地址
+
+该验收会实际访问外部 RSS 并产生 DeepSeek 费用。
+
+### 手动验收要点
+
+1. 创建主题后，在“信息源”页试采 RSS 并确认订阅。
+2. 关闭浏览器，等待 Worker 完成采集与分析；重新打开后 Feed 展示真实文章、中文标题/摘要与评分。
+3. 收藏并标记已读，刷新页面与进入“我的收藏”后状态保留。
+4. “模型用量”按每次调用展示模型、Token、状态与价格快照；未知用量/费用不显示为 0。
+5. 在“主题与设置”中点击“立即采集”，文章数与模型调用数不增加。
+6. 断开模型密钥或模拟失败时，文章保持待分析、任务失败可重试，不会出现虚假评分。
+
+## 接口契约
+
+M1 实际接口维护在 [`design/contracts/openapi.json`](design/contracts/openapi.json)。`internal/app/openapi_test.go` 会校验 OpenAPI 的路由与方法集合与实现一致，并检查内部 `$ref` 不悬空。
+
+## 数据与安全边界
+
+- 会话 Cookie 为 `HttpOnly`、`SameSite=Lax`，生产要求 `Secure`；数据库只保存会话摘要。
+- 写请求校验 `Origin` 与 `X-CSRF-Token`；创建/订阅/任务等写操作支持 `Idempotency-Key`；编辑操作使用 `If-Match` 防止覆盖并发修改。
+- 管理员口令使用 Argon2id 哈希，登录按账户与来源限速。
+- 出站 RSS 抓取限制为公网 HTTP(S)，逐跳校验重定向，限制响应大小、超时与条目数；内网与回环地址被拒绝。
+- RSS 原文只在内存中用于分析和试采展示，不持久化原文正文；模型调用不记录密钥与请求正文。
+- 用量按调用登记，失败/未知状态保留空值，不伪造为零；费用按调用时价格快照计算。
+
+## 当前范围
+
+已实现路线图 M1；M2–M5（更多来源与发现、个性化与搜索、每日精选/简报、完整运行恢复与多模型等）尚未实现。

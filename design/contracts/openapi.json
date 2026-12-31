@@ -1,8 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Radar Core",
-    "version": "0.2.0"
+    "title": "Info Radar M1 API",
+    "version": "0.3.0",
+    "description": "M1 最小阅读流程接口：会话、主题、RSS 试采与订阅、调度、任务、Feed、阅读状态、用量和模型配置。所有写请求校验 Origin 与 CSRF；需要幂等的写请求同时校验 Idempotency-Key。"
   },
   "servers": [
     {
@@ -15,56 +16,160 @@
     }
   ],
   "paths": {
-    "/topics": {
+    "/healthz": {
       "get": {
-        "operationId": "listTopics",
-        "summary": "列出主题",
-        "parameters": [],
+        "operationId": "health",
+        "summary": "健康检查",
+        "security": [],
+        "servers": [
+          {
+            "url": "/"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "服务与数据库可用",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Topic"
-                  }
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "status"
+                  ]
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/session": {
+      "post": {
+        "operationId": "login",
+        "summary": "管理员登录并建立会话",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功，设置 HttpOnly 会话 Cookie",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Session"
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "get": {
+        "operationId": "getSession",
+        "summary": "读取当前会话与 CSRF 令牌",
+        "responses": {
+          "200": {
+            "description": "当前会话有效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "logout",
+        "summary": "注销并撤销当前会话",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已注销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/topics": {
+      "get": {
+        "operationId": "listTopics",
+        "summary": "列出主题",
+        "responses": {
+          "200": {
+            "description": "主题列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopicList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
           }
         }
       },
       "post": {
         "operationId": "createTopic",
-        "summary": "确认主题草稿",
+        "summary": "创建主题并生成采集计划",
         "parameters": [
           {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Origin"
           },
           {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -79,7 +184,7 @@
         },
         "responses": {
           "201": {
-            "description": "成功",
+            "description": "主题已创建",
             "content": {
               "application/json": {
                 "schema": {
@@ -89,47 +194,27 @@
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Error"
           }
         }
       }
     },
-    "/topics/{id}/subscriptions": {
-      "post": {
-        "operationId": "subscribe",
-        "summary": "确认订阅",
+    "/topics/{id}": {
+      "patch": {
+        "operationId": "updateTopic",
+        "summary": "启用或暂停主题",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/Id"
           },
           {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Origin"
           },
           {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
           }
         ],
         "requestBody": {
@@ -137,55 +222,318 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Subscription"
+                "$ref": "#/components/schemas/UpdateEnabled"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/topic-drafts": {
+      "post": {
+        "operationId": "createTopicDraft",
+        "summary": "创建 AI 主题草稿任务",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "草稿任务已排队",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sources/preview": {
+      "post": {
+        "operationId": "previewSource",
+        "summary": "试采 RSS/Atom 来源",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "试采结果，原始正文不落库",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sources": {
+      "get": {
+        "operationId": "listSources",
+        "summary": "列出已订阅来源",
+        "responses": {
+          "200": {
+            "description": "订阅列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/topics/{id}/subscriptions": {
+      "post": {
+        "operationId": "subscribeSource",
+        "summary": "确认订阅并排队首次采集",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscribeRequest"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "成功",
+            "description": "订阅已创建",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Id"
+                  "$ref": "#/components/schemas/SubscribeResponse"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/subscriptions/{id}": {
+      "patch": {
+        "operationId": "updateSubscription",
+        "summary": "启用或暂停订阅",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEnabled"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/RevisionResult"
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/schedules": {
+      "get": {
+        "operationId": "listSchedules",
+        "summary": "列出采集计划",
+        "responses": {
+          "200": {
+            "description": "计划列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/schedules/{id}": {
+      "put": {
+        "operationId": "updateSchedule",
+        "summary": "更新采集周期、时区和开关",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
           }
         }
       }
     },
     "/runs": {
-      "post": {
-        "operationId": "startRun",
-        "summary": "触发任务，回溯必须带 range",
-        "parameters": [
-          {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
+      "get": {
+        "operationId": "listRuns",
+        "summary": "列出最近任务",
+        "responses": {
+          "200": {
+            "description": "任务列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunList"
+                }
+              }
             }
           },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "startRun",
+        "summary": "手动触发采集任务",
+        "parameters": [
           {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -200,24 +548,17 @@
         },
         "responses": {
           "202": {
-            "description": "成功",
+            "description": "任务已排队",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Run"
+                  "$ref": "#/components/schemas/QueuedRun"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Error"
           }
         }
       }
@@ -225,38 +566,60 @@
     "/runs/{id}": {
       "get": {
         "operationId": "getRun",
-        "summary": "查看执行状态",
+        "summary": "查看任务状态与步骤",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/Id"
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "任务详情",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Run"
+                  "$ref": "#/components/schemas/RunDetail"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/runs/{id}/retry": {
+      "post": {
+        "operationId": "retryRun",
+        "summary": "重试失败或部分失败任务",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "新任务已排队",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/QueuedRun"
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
           }
         }
       }
@@ -264,80 +627,29 @@
     "/feed": {
       "get": {
         "operationId": "listFeed",
-        "summary": "按范围取得可见文章",
+        "summary": "读取可见文章 Feed",
         "parameters": [
           {
-            "name": "q",
+            "name": "limit",
             "in": "query",
-            "required": false,
             "schema": {
-              "type": "string"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
             }
           },
           {
             "name": "topic_id",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "string",
               "format": "uuid"
-            }
-          },
-          {
-            "name": "source_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "author",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "label",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "min_score",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 100
-            }
-          },
-          {
-            "name": "liked",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "saved",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
             "name": "state",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "string",
               "enum": [
@@ -348,402 +660,97 @@
             }
           },
           {
-            "name": "origin",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "time_field",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "published_at",
-                "first_ready_at"
-              ]
-            }
-          },
-          {
-            "name": "from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
             "name": "sort",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "string",
               "enum": [
                 "score_desc",
                 "time_desc"
               ]
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100,
-              "default": 30
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/search": {
-      "get": {
-        "operationId": "search",
-        "summary": "检索归档字段",
-        "parameters": [
-          {
-            "name": "q",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "topic_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "source_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "author",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "label",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "min_score",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 100
-            }
-          },
-          {
-            "name": "liked",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
             "name": "saved",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "boolean"
             }
           },
           {
-            "name": "state",
+            "name": "q",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "unseen",
-                "seen",
-                "read"
-              ]
-            }
-          },
-          {
-            "name": "origin",
-            "in": "query",
-            "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "time_field",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "published_at",
-                "first_ready_at"
-              ]
-            }
-          },
-          {
-            "name": "from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "score_desc",
-                "time_desc"
-              ]
             }
           },
           {
             "name": "cursor",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100,
-              "default": 30
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "固定快照 Feed",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page"
+                  "$ref": "#/components/schemas/Feed"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Error"
           }
         }
       }
     },
     "/articles/{id}": {
       "get": {
-        "operationId": "readArticle",
-        "summary": "读取文章与评分",
+        "operationId": "getArticle",
+        "summary": "读取文章与阅读状态",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/Id"
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "文章详情",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Article"
+                  "$ref": "#/components/schemas/ArticleDetail"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/articles/{id}/analysis": {
-      "post": {
-        "operationId": "analyze",
-        "summary": "请求深度分析",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Run"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Error"
           }
         }
       }
     },
     "/articles/{id}/state": {
       "patch": {
-        "operationId": "setState",
+        "operationId": "updateArticleState",
         "summary": "更新阅读状态或收藏",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/Id"
           },
           {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Origin"
           },
           {
-            "name": "If-Match",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Csrf"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
           }
         ],
         "requestBody": {
@@ -758,135 +765,119 @@
         },
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "状态已更新",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/State"
+                  "$ref": "#/components/schemas/StateUpdate"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Error"
           }
         }
       }
     },
-    "/feedback": {
-      "post": {
-        "operationId": "feedback",
-        "summary": "记录反馈",
+    "/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "summary": "查询模型调用明细与按日分组",
         "parameters": [
           {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
+            "name": "scope",
+            "in": "query",
             "schema": {
               "type": "string"
             }
           },
           {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
+            "name": "task",
+            "in": "query",
             "schema": {
               "type": "string"
             }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Feedback"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Id"
-                }
-              }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
-          "default": {
-            "description": "认证、参数、冲突或服务错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/feedback/{id}/revoke": {
-      "post": {
-        "operationId": "undo",
-        "summary": "撤销反馈",
-        "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
+            "name": "from",
+            "in": "query",
             "schema": {
               "type": "string",
-              "format": "uuid"
+              "format": "date-time"
             }
           },
           {
-            "name": "X-CSRF-Token",
-            "in": "header",
-            "required": true,
+            "name": "to",
+            "in": "query",
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date-time"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "调用明细与汇总",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Id"
+                  "$ref": "#/components/schemas/UsageResponse"
                 }
               }
             }
           },
           "default": {
-            "description": "认证、参数、冲突或服务错误",
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/providers": {
+      "get": {
+        "operationId": "listProviders",
+        "summary": "列出模型供应商与数据发送字段",
+        "responses": {
+          "200": {
+            "description": "供应商配置状态",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/ProviderList"
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/filtered": {
+      "get": {
+        "operationId": "listFiltered",
+        "summary": "列出被过滤文章及原因",
+        "responses": {
+          "200": {
+            "description": "过滤记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilteredList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
           }
         }
       }
@@ -900,6 +891,65 @@
         "name": "radar_session"
       }
     },
+    "parameters": {
+      "Id": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "Origin": {
+        "name": "Origin",
+        "in": "header",
+        "required": true,
+        "description": "必须与 PUBLIC_ORIGIN 一致",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Csrf": {
+        "name": "X-CSRF-Token",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200
+        }
+      },
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": true,
+        "description": "资源当前 revision，旧版本返回 412",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "认证、参数、冲突或服务错误",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
     "schemas": {
       "Error": {
         "type": "object",
@@ -910,19 +960,81 @@
           "message": {
             "type": "string"
           },
-          "retryable": {
-            "type": "boolean"
-          },
           "request_id": {
             "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
         "required": [
           "code",
           "message",
-          "retryable",
-          "request_id"
+          "request_id",
+          "retryable"
+        ]
+      },
+      "Ok": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      },
+      "LoginRequest": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "password"
+        ]
+      },
+      "Session": {
+        "type": "object",
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "authenticated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "csrf_token",
+          "authenticated"
+        ]
+      },
+      "TopicConfig": {
+        "type": "object",
+        "properties": {
+          "interests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "interests",
+          "exclude"
         ]
       },
       "Topic": {
@@ -938,11 +1050,18 @@
           "description": {
             "type": "string"
           },
+          "config": {
+            "$ref": "#/components/schemas/TopicConfig"
+          },
           "enabled": {
             "type": "boolean"
           },
           "revision": {
             "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false,
@@ -950,8 +1069,35 @@
           "id",
           "name",
           "description",
+          "config",
           "enabled",
-          "revision"
+          "revision",
+          "created_at"
+        ]
+      },
+      "TopicList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Topic"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor",
+          "as_of"
         ]
       },
       "CreateTopic": {
@@ -959,10 +1105,29 @@
         "properties": {
           "name": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 80
           },
           "description": {
             "type": "string"
+          },
+          "interests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "interval_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10080,
+            "default": 120
           }
         },
         "additionalProperties": false,
@@ -971,38 +1136,53 @@
           "description"
         ]
       },
-      "Subscription": {
+      "UpdateEnabled": {
         "type": "object",
         "properties": {
-          "source_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "backfill_days": {
-            "type": "integer",
-            "minimum": 0,
-            "default": 7
+          "enabled": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
         "required": [
-          "source_id"
+          "enabled"
         ]
       },
-      "Id": {
+      "RevisionResult": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
         "required": [
-          "id"
+          "id",
+          "revision"
         ]
       },
-      "Run": {
+      "DraftRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "description"
+        ]
+      },
+      "QueuedRun": {
         "type": "object",
         "properties": {
           "run_id": {
@@ -1012,12 +1192,7 @@
           "status": {
             "type": "string",
             "enum": [
-              "queued",
-              "running",
-              "succeeded",
-              "partial",
-              "failed",
-              "cancelled"
+              "queued"
             ]
           }
         },
@@ -1025,6 +1200,299 @@
         "required": [
           "run_id",
           "status"
+        ]
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "url"
+        ]
+      },
+      "PreviewItem": {
+        "type": "object",
+        "properties": {
+          "external_key": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "title": {
+            "type": "string"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "external_key",
+          "url",
+          "title",
+          "published_at",
+          "authors"
+        ]
+      },
+      "PreviewResponse": {
+        "type": "object",
+        "properties": {
+          "preview_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewItem"
+            }
+          },
+          "count": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "preview_id",
+          "url",
+          "items",
+          "count",
+          "warnings"
+        ]
+      },
+      "SourceSubscription": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "last_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "last_error": {
+            "type": "string",
+            "nullable": true
+          },
+          "initial_days": {
+            "type": "integer"
+          },
+          "initialized": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "topic_id",
+          "source_id",
+          "enabled",
+          "revision",
+          "url",
+          "last_success_at",
+          "last_error",
+          "initial_days",
+          "initialized"
+        ]
+      },
+      "SourceList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceSubscription"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor",
+          "as_of"
+        ]
+      },
+      "SubscribeRequest": {
+        "type": "object",
+        "properties": {
+          "preview_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "initial_days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365,
+            "default": 7
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "preview_id"
+        ]
+      },
+      "SubscribeResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "run_id"
+        ]
+      },
+      "Schedule": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "subscription"
+            ]
+          },
+          "interval_minutes": {
+            "type": "integer"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "next_run_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "topic_id",
+          "kind",
+          "interval_minutes",
+          "timezone",
+          "enabled",
+          "next_run_at",
+          "revision"
+        ]
+      },
+      "ScheduleList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor",
+          "as_of"
+        ]
+      },
+      "ScheduleUpdate": {
+        "type": "object",
+        "properties": {
+          "interval_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10080
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "interval_minutes",
+          "enabled",
+          "timezone"
         ]
       },
       "Trigger": {
@@ -1037,77 +1505,211 @@
           "kind": {
             "type": "string",
             "enum": [
-              "subscription",
-              "search",
-              "discovery",
-              "backfill",
-              "top10",
-              "brief"
-            ]
-          },
-          "range": {
-            "type": "object",
-            "properties": {
-              "start": {
-                "type": "string",
-                "format": "date-time"
-              },
-              "end": {
-                "type": "string",
-                "format": "date-time"
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "start",
-              "end"
+              "subscription"
             ]
           }
         },
         "additionalProperties": false,
         "required": [
+          "topic_id",
           "kind"
         ]
       },
-      "Article": {
+      "RunSummary": {
         "type": "object",
         "properties": {
-          "article_id": {
+          "id": {
             "type": "string",
             "format": "uuid"
           },
-          "topic_ids": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          "score_topic_id": {
+          "topic_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "nullable": true
           },
-          "title_original": {
+          "kind": {
             "type": "string"
           },
-          "title_zh": {
-            "type": "string"
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "partial",
+              "failed",
+              "cancelled"
+            ]
           },
-          "source": {
-            "type": "string"
+          "attempt": {
+            "type": "integer"
           },
-          "published_at": {
+          "error": {
+            "type": "string",
+            "nullable": true
+          },
+          "result": {
+            "type": "object",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
             "type": "string",
             "format": "date-time",
             "nullable": true
           },
-          "first_ready_at": {
+          "available_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "topic_id",
+          "kind",
+          "status",
+          "attempt",
+          "error",
+          "result",
+          "created_at",
+          "finished_at",
+          "available_at"
+        ]
+      },
+      "RunStep": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "status": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "error_code": {
+            "type": "string",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "run_id",
+          "source_id",
+          "status",
+          "count",
+          "error_code",
+          "created_at"
+        ]
+      },
+      "RunList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor",
+          "as_of"
+        ]
+      },
+      "RunDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "topic_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          },
+          "result": {
+            "type": "object",
+            "nullable": true
+          },
+          "created_at": {
             "type": "string",
             "format": "date-time"
           },
-          "canonical_url": {
-            "type": "string",
-            "format": "uri"
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunStep"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "run_id",
+          "topic_id",
+          "kind",
+          "status",
+          "attempt",
+          "error",
+          "result",
+          "created_at",
+          "steps"
+        ]
+      },
+      "Analysis": {
+        "type": "object",
+        "properties": {
+          "title_zh": {
+            "type": "string"
           },
           "summary_zh": {
             "type": "string"
@@ -1118,12 +1720,117 @@
               "type": "string"
             }
           },
+          "importance": {
+            "type": "number",
+            "nullable": true
+          },
+          "quality": {
+            "type": "number",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "basis": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "title_zh",
+          "summary_zh",
+          "labels",
+          "importance",
+          "quality",
+          "reason",
+          "evidence",
+          "basis"
+        ]
+      },
+      "Scores": {
+        "type": "object",
+        "properties": {
+          "relevance": {
+            "type": "number",
+            "nullable": true
+          },
+          "interest": {
+            "type": "number",
+            "nullable": true
+          },
+          "importance": {
+            "type": "number",
+            "nullable": true
+          },
+          "quality": {
+            "type": "number",
+            "nullable": true
+          },
+          "novelty": {
+            "type": "number",
+            "nullable": true
+          },
+          "freshness": {
+            "type": "number",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "relevance",
+          "interest",
+          "importance",
+          "quality",
+          "novelty",
+          "freshness"
+        ]
+      },
+      "Card": {
+        "type": "object",
+        "properties": {
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title_original": {
+            "type": "string"
+          },
+          "title_zh": {
+            "type": "string",
+            "nullable": true
+          },
+          "summary_zh": {
+            "type": "string",
+            "nullable": true
+          },
+          "canonical_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "first_ready_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "origin": {
             "type": "string",
             "enum": [
               "backfill",
-              "subscription",
-              "search"
+              "subscription"
             ]
           },
           "score": {
@@ -1131,58 +1838,69 @@
             "minimum": 0,
             "maximum": 100
           },
-          "scores": {
-            "type": "object",
-            "properties": {
-              "relevance": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 100,
-                "nullable": true
-              },
-              "interest": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 100,
-                "nullable": true
-              },
-              "importance": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 100,
-                "nullable": true
-              },
-              "quality": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 100,
-                "nullable": true
-              },
-              "novelty": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 100,
-                "nullable": true
-              },
-              "freshness": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 100,
-                "nullable": true
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "relevance",
-              "interest",
-              "importance",
-              "quality",
-              "novelty",
-              "freshness"
-            ]
-          },
           "explanation": {
             "type": "string"
+          },
+          "scores": {
+            "$ref": "#/components/schemas/Scores"
+          },
+          "score_version": {
+            "type": "string"
+          },
+          "score_topic_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "analysis": {
+            "$ref": "#/components/schemas/Analysis",
+            "nullable": true
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "name"
+              ]
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "url"
+              ]
+            }
           },
           "state": {
             "type": "string",
@@ -1202,32 +1920,35 @@
         "additionalProperties": false,
         "required": [
           "article_id",
-          "topic_ids",
-          "score_topic_id",
           "title_original",
           "title_zh",
-          "source",
-          "published_at",
-          "first_ready_at",
-          "canonical_url",
           "summary_zh",
-          "labels",
+          "canonical_url",
+          "published_at",
+          "first_seen_at",
+          "first_ready_at",
           "origin",
           "score",
-          "scores",
           "explanation",
+          "scores",
+          "score_version",
+          "score_topic_id",
+          "analysis",
+          "labels",
+          "topics",
+          "sources",
           "state",
           "saved",
           "revision"
         ]
       },
-      "Page": {
+      "Feed": {
         "type": "object",
         "properties": {
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Article"
+              "$ref": "#/components/schemas/Card"
             }
           },
           "next_cursor": {
@@ -1237,18 +1958,53 @@
           "as_of": {
             "type": "string",
             "format": "date-time"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "pending_count": {
+            "type": "integer"
+          },
+          "filtered_count": {
+            "type": "integer"
           }
         },
         "additionalProperties": false,
         "required": [
           "items",
           "next_cursor",
-          "as_of"
+          "as_of",
+          "total",
+          "pending_count",
+          "filtered_count"
         ]
       },
-      "State": {
+      "ArticleDetail": {
         "type": "object",
         "properties": {
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title_original": {
+            "type": "string"
+          },
+          "title_zh": {
+            "type": "string",
+            "nullable": true
+          },
+          "summary_zh": {
+            "type": "string",
+            "nullable": true
+          },
+          "canonical_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "analysis": {
+            "$ref": "#/components/schemas/Analysis",
+            "nullable": true
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -1266,6 +2022,12 @@
         },
         "additionalProperties": false,
         "required": [
+          "article_id",
+          "title_original",
+          "title_zh",
+          "summary_zh",
+          "canonical_url",
+          "analysis",
           "state",
           "saved",
           "revision"
@@ -1303,10 +2065,270 @@
           }
         ]
       },
-      "Feedback": {
+      "StateUpdate": {
         "type": "object",
         "properties": {
-          "client_event_id": {
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unseen",
+              "seen",
+              "read"
+            ]
+          },
+          "saved": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "article_id",
+          "state",
+          "saved",
+          "revision"
+        ]
+      },
+      "UsageTokens": {
+        "type": "object",
+        "properties": {
+          "prompt_tokens": {
+            "type": "integer"
+          },
+          "completion_tokens": {
+            "type": "integer"
+          },
+          "prompt_cache_hit_tokens": {
+            "type": "integer"
+          },
+          "prompt_cache_miss_tokens": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UsageCall": {
+        "type": "object",
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "task": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/UsageTokens",
+            "nullable": true
+          },
+          "cost": {
+            "type": "number",
+            "nullable": true
+          },
+          "latency_ms": {
+            "type": "integer",
+            "nullable": true
+          },
+          "status": {
+            "type": "string"
+          },
+          "called_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "price_snapshot": {
+            "type": "object",
+            "nullable": true
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true
+          },
+          "template_version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "attempt_id",
+          "run_id",
+          "task",
+          "provider",
+          "model",
+          "tokens",
+          "cost",
+          "latency_ms",
+          "status",
+          "called_at",
+          "scope",
+          "price_snapshot",
+          "currency",
+          "template_version"
+        ]
+      },
+      "UsageGroup": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "nullable": true
+          },
+          "calls": {
+            "type": "integer"
+          },
+          "unknown_usage_calls": {
+            "type": "integer"
+          },
+          "unknown_cost_calls": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "output_tokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "estimated_cost": {
+            "type": "number",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "day",
+          "scope",
+          "task",
+          "model",
+          "currency",
+          "calls",
+          "unknown_usage_calls",
+          "unknown_cost_calls",
+          "input_tokens",
+          "output_tokens",
+          "estimated_cost"
+        ]
+      },
+      "UsageResponse": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageCall"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageGroup"
+            }
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "details_limit": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "groups",
+          "as_of",
+          "next_cursor",
+          "details_limit"
+        ]
+      },
+      "Provider": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "data_sent": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "privacy": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "model",
+          "configured",
+          "data_sent",
+          "privacy"
+        ]
+      },
+      "ProviderList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ]
+      },
+      "FilteredItem": {
+        "type": "object",
+        "properties": {
+          "topic_id": {
             "type": "string",
             "format": "uuid"
           },
@@ -1314,30 +2336,44 @@
             "type": "string",
             "format": "uuid"
           },
-          "topic_id": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true
+          "title_original": {
+            "type": "string"
           },
-          "action": {
-            "type": "string",
-            "enum": [
-              "like",
-              "dislike",
-              "open",
-              "deep"
-            ]
-          },
-          "reason": {
+          "filter_reason": {
             "type": "string"
           }
         },
         "additionalProperties": false,
         "required": [
-          "client_event_id",
-          "article_id",
           "topic_id",
-          "action"
+          "article_id",
+          "title_original",
+          "filter_reason"
+        ]
+      },
+      "FilteredList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilteredItem"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor",
+          "as_of"
         ]
       }
     }

@@ -1,0 +1,9 @@
+{
+ "currency":"USD",
+ "input_cache_hit_per_million":0.006,
+ "input_cache_miss_per_million":0.3,
+ "output_per_million":1.2,
+ "source":"https://api-docs.deepseek.com/quick_start/pricing/",
+ "effective_at":"2026-12-31T00:00:00+08:00",
+ "note":"DeepSeek Flash peak-rate upper-bound estimate. Off-peak and promotional charges may be lower. Refresh this snapshot when prices change."
+}
