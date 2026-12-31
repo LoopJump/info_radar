@@ -32,6 +32,7 @@ type fakeModel struct {
 	eventIndex      int
 	eventFn         func(any) string
 	deepResponse    string
+	briefFn         func(any) string
 }
 
 func (f *fakeModel) Complete(ctx context.Context, instruction string, input any) (model.Result, error) {
@@ -77,6 +78,11 @@ func (f *fakeModel) Complete(ctx context.Context, instruction string, input any)
 		content = `{"background":"问题背景","method":"方法说明","evidence":"证据说明","limitations":"局限说明","related":["相关条目"],"evidence_refs":[1],"basis":"full"}`
 		if f.deepResponse != "" {
 			content = f.deepResponse
+		}
+	} else if strings.Contains(instruction, "简报") {
+		content = `{"summary":"本期简报摘要","claims":[{"text":"关键进展","article_ids":["A1"]}]}`
+		if f.briefFn != nil {
+			content = f.briefFn(input)
 		}
 	} else if strings.Contains(instruction, "interests") {
 		content = `{"interests":["Database"],"exclude":[],"questions":[]}`
@@ -247,7 +253,7 @@ func TestSchedulerAndFencing(t *testing.T) {
 	h, w, _ := setup(t)
 	topic := h.call("POST", "/topics", map[string]string{"name": "Scheduled"}, 201)
 	id := topic["id"].(string)
-	if _, err := h.db.Exec(`UPDATE schedule SET next_run_at=now()-interval '5 hours' WHERE topic_id=$1`, id); err != nil {
+	if _, err := h.db.Exec(`UPDATE schedule SET next_run_at=now()-interval '5 hours' WHERE topic_id=$1 AND kind='subscription'`, id); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup

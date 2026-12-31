@@ -91,19 +91,22 @@ func (w *Worker) Schedule(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT s.id,s.topic_id,s.kind,s.next_run_at,s.interval_minutes FROM schedule s JOIN topic t ON t.id=s.topic_id WHERE s.enabled AND t.enabled AND s.next_run_at<=now() ORDER BY s.next_run_at FOR UPDATE OF s SKIP LOCKED LIMIT 100`)
+	rows, err := tx.QueryContext(ctx, `SELECT s.id,s.topic_id,s.kind,s.next_run_at,s.interval_minutes,s.timezone FROM schedule s LEFT JOIN topic t ON t.id=s.topic_id WHERE s.enabled AND (s.topic_id IS NULL OR t.enabled) AND s.next_run_at<=now() ORDER BY s.next_run_at FOR UPDATE OF s SKIP LOCKED LIMIT 100`)
 	if err != nil {
 		return err
 	}
 	type due struct {
-		id, topic, kind string
-		at              time.Time
-		minutes         int
+		id      string
+		topic   *string
+		kind    string
+		at      time.Time
+		minutes int
+		tz      string
 	}
 	list := []due{}
 	for rows.Next() {
 		var d due
-		if err := rows.Scan(&d.id, &d.topic, &d.kind, &d.at, &d.minutes); err != nil {
+		if err := rows.Scan(&d.id, &d.topic, &d.kind, &d.at, &d.minutes, &d.tz); err != nil {
 			rows.Close()
 			return err
 		}
@@ -119,8 +122,7 @@ func (w *Worker) Schedule(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO run(topic_id,kind,schedule_id,scheduled_at) VALUES($1,$2,$3,$4) ON CONFLICT(schedule_id,scheduled_at) DO NOTHING`, d.topic, d.kind, d.id, d.at); err != nil {
 			return err
 		}
-		interval := time.Duration(d.minutes) * time.Minute
-		next := d.at.Add((now.Sub(d.at)/interval + 1) * interval)
+		next := nextScheduleRun(now, d.at, d.minutes, d.tz, d.kind)
 		if _, err := tx.ExecContext(ctx, `UPDATE schedule SET next_run_at=$1 WHERE id=$2`, next, d.id); err != nil {
 			return err
 		}
@@ -136,6 +138,23 @@ func (w *Worker) Schedule(ctx context.Context) error {
 	}
 	return tx.Commit()
 }
+
+func nextScheduleRun(now, at time.Time, minutes int, tz, kind string) time.Time {
+	if (kind == "top10" || kind == "brief") && minutes >= 1440 && minutes%1440 == 0 {
+		loc, err := time.LoadLocation(tz)
+		if err == nil {
+			days := minutes / 1440
+			base := at.In(loc)
+			next := base
+			for !next.After(now) {
+				next = time.Date(next.Year(), next.Month(), next.Day()+days, next.Hour(), next.Minute(), next.Second(), next.Nanosecond(), loc)
+			}
+			return next
+		}
+	}
+	interval := time.Duration(minutes) * time.Minute
+	return at.Add((now.Sub(at)/interval + 1) * interval)
+}
 func (w *Worker) Claim(ctx context.Context) (Run, error) {
 	var r Run
 	tx, err := w.DB.BeginTx(ctx, nil)
@@ -149,7 +168,7 @@ func (w *Worker) Claim(ctx context.Context) (Run, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE run SET status='failed',error='worker_attempts_exhausted',finished_at=now() WHERE status='running' AND lease_until<now() AND attempt>=4`); err != nil {
 		return r, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT r.id,coalesce(r.topic_id::text,''),r.kind,r.params FROM run r WHERE ((r.status='queued' AND r.available_at<=now()) OR (r.status='running' AND r.lease_until<now())) AND r.attempt<4 AND NOT EXISTS(SELECT 1 FROM run other WHERE other.id<>r.id AND other.topic_id=r.topic_id AND other.status='running' AND other.lease_until>now()) ORDER BY r.available_at,r.id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&r.ID, &r.Topic, &r.Kind, &r.Params)
+	err = tx.QueryRowContext(ctx, `SELECT r.id,coalesce(r.topic_id::text,''),r.kind,r.params FROM run r WHERE ((r.status='queued' AND r.available_at<=now()) OR (r.status='running' AND r.lease_until<now())) AND r.attempt<4 AND NOT EXISTS(SELECT 1 FROM run other WHERE other.id<>r.id AND other.topic_id IS NOT DISTINCT FROM r.topic_id AND other.status='running' AND other.lease_until>now()) ORDER BY r.available_at,r.id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&r.ID, &r.Topic, &r.Kind, &r.Params)
 	if err != nil {
 		return r, err
 	}
@@ -210,6 +229,10 @@ func (w *Worker) Execute(parent context.Context, r Run) {
 		result, err = w.runSearch(ctx, r, true)
 	case "deep_analysis":
 		result, err = w.deepAnalysis(ctx, r)
+	case "top10":
+		result, err = w.deliver(ctx, r, "top10")
+	case "brief":
+		result, err = w.deliver(ctx, r, "brief")
 	default:
 		err = errors.New("unsupported_task")
 	}

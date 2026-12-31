@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Info Radar M3 API",
-    "version": "0.5.0",
-    "description": "M3 个性化阅读接口：在 M2 基础上增加事件关联、可解释六维评分、反馈与撤销、兴趣画像版本/重置/回滚、按需深度分析、组合检索与过滤恢复。"
+    "title": "Info Radar M4 API",
+    "version": "0.6.0",
+    "description": "M4 每日交付接口：在 M3 基础上增加今日雷达首页、全局与主题 Top 10、AI 简报、历史版本、补版与版本差异。"
   },
   "servers": [
     {
@@ -1386,6 +1386,148 @@
           }
         }
       }
+    },
+    "/home": {
+      "get": {
+        "operationId": "getHome",
+        "summary": "读取今日雷达首页",
+        "responses": {
+          "200": {
+            "description": "今日概览、主题状态与最新交付",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/editions": {
+      "get": {
+        "operationId": "listEditions",
+        "summary": "列出版次",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "global 或 topic/<uuid>",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "topic_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "top10",
+                "brief"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "版次列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/editions/{id}/versions": {
+      "get": {
+        "operationId": "listEditionVersions",
+        "summary": "列出交付版本历史",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "版本列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionVersions"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/editions/{id}/versions/{version}": {
+      "get": {
+        "operationId": "getEditionVersion",
+        "summary": "读取指定版本与差异",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "版本详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2002,6 +2144,7 @@
       },
       "Trigger": {
         "type": "object",
+        "description": "top10/brief 的 topic_id 可省略表示全局；backfill 与交付任务可带 range 覆盖默认窗口",
         "properties": {
           "topic_id": {
             "type": "string",
@@ -2010,13 +2153,38 @@
           "kind": {
             "type": "string",
             "enum": [
-              "subscription"
+              "subscription",
+              "search",
+              "discovery",
+              "backfill",
+              "top10",
+              "brief"
+            ]
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "range": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "end": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "start",
+              "end"
             ]
           }
         },
         "additionalProperties": false,
         "required": [
-          "topic_id",
           "kind"
         ]
       },
@@ -3301,6 +3469,503 @@
               "full",
               "abstract"
             ]
+          }
+        }
+      },
+      "EditionCoverage": {
+        "type": "object",
+        "properties": {
+          "total_sources": {
+            "type": "integer"
+          },
+          "succeeded_sources": {
+            "type": "integer"
+          },
+          "failed_sources": {
+            "type": "integer"
+          },
+          "sources_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "partial",
+              "pending",
+              "not_applicable"
+            ]
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "search": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "failed",
+                  "not_applicable"
+                ]
+              }
+            }
+          },
+          "analysis_pending": {
+            "type": "integer"
+          },
+          "data_cutoff": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "Edition": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "top10",
+              "brief"
+            ]
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EditionItem": {
+        "type": "object",
+        "properties": {
+          "rank": {
+            "type": "integer"
+          },
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "citation_key": {
+            "type": "string"
+          },
+          "title_snapshot": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "score_snapshot": {
+            "type": "number",
+            "nullable": true
+          },
+          "topic_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "current_title_zh": {
+            "type": "string",
+            "nullable": true
+          },
+          "current_title_original": {
+            "type": "string",
+            "nullable": true
+          },
+          "current_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "merged_into": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        }
+      },
+      "EditionVersion": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "edition_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "published",
+              "partial"
+            ]
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/EditionCoverage"
+          },
+          "body": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "change_note": {
+            "type": "string",
+            "nullable": true
+          },
+          "input_digest": {
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "type": "string",
+            "nullable": true
+          },
+          "item_count": {
+            "type": "integer"
+          },
+          "claim_count": {
+            "type": "integer"
+          }
+        }
+      },
+      "EditionItemRef": {
+        "type": "object",
+        "properties": {
+          "article_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title_snapshot": {
+            "type": "string"
+          },
+          "citation_key": {
+            "type": "string"
+          }
+        }
+      },
+      "EditionDiff": {
+        "type": "object",
+        "properties": {
+          "from_version": {
+            "type": "integer",
+            "nullable": true
+          },
+          "added_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionItemRef"
+            }
+          },
+          "removed_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionItemRef"
+            }
+          },
+          "added_claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed_claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "EditionDetail": {
+        "type": "object",
+        "properties": {
+          "edition": {
+            "$ref": "#/components/schemas/Edition"
+          },
+          "version": {
+            "$ref": "#/components/schemas/EditionVersion"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionItem"
+            }
+          },
+          "diff": {
+            "$ref": "#/components/schemas/EditionDiff"
+          },
+          "versions_count": {
+            "type": "integer"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EditionList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "top10",
+                    "brief"
+                  ]
+                },
+                "window_start": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "window_end": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "timezone": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "current_version": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "published",
+                    "partial"
+                  ]
+                },
+                "coverage": {
+                  "$ref": "#/components/schemas/EditionCoverage"
+                },
+                "change_note": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "input_digest": {
+                  "type": "string"
+                },
+                "version_created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "summary": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "versions_count": {
+                  "type": "integer"
+                },
+                "item_count": {
+                  "type": "integer"
+                },
+                "claim_count": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EditionVersions": {
+        "type": "object",
+        "properties": {
+          "edition": {
+            "$ref": "#/components/schemas/Edition"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionVersion"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "HomeTopic": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "today_new": {
+            "type": "integer"
+          },
+          "unseen": {
+            "type": "integer"
+          },
+          "visible_total": {
+            "type": "integer"
+          },
+          "pending_count": {
+            "type": "integer"
+          },
+          "filtered_count": {
+            "type": "integer"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/EditionCoverage"
+          }
+        }
+      },
+      "HomeResponse": {
+        "type": "object",
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "today": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "end": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "timezone": {
+                "type": "string"
+              },
+              "new_articles": {
+                "type": "integer"
+              },
+              "unseen_articles": {
+                "type": "integer"
+              },
+              "topics": {
+                "type": "integer"
+              }
+            }
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HomeTopic"
+            }
+          },
+          "top10": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EditionDetail"
+              }
+            ],
+            "nullable": true
+          },
+          "brief": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EditionDetail"
+              }
+            ],
+            "nullable": true
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/EditionCoverage"
           }
         }
       }

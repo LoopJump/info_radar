@@ -41,6 +41,14 @@ type DeepAnalysis struct {
 	EvidenceRefs []int    `json:"evidence_refs"`
 	Basis        string   `json:"basis"`
 }
+type BriefClaim struct {
+	Text       string   `json:"text"`
+	ArticleIDs []string `json:"article_ids"`
+}
+type Brief struct {
+	Summary string       `json:"summary"`
+	Claims  []BriefClaim `json:"claims"`
+}
 
 func strict(raw []byte, out any) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -149,6 +157,33 @@ const AnalysisPrompt = `依据标题和编号文本片段，返回 JSON：title_
 const RelevancePrompt = `对照主题及显式排除项，返回 JSON：relevance（0到100），reason（证据理由），confidence（0到1）。直接命中约90，相邻领域约60，仅提及约30，明显无关约10。不得增加字段。`
 const EventPrompt = `事件比较：比较新文章与候选文章的主体、行为、时间和独立证据。只返回 JSON：relation（duplicate、related 或 independent），candidate_id（必须来自候选文章编号；新事件或无法归类时为空字符串），delta（增量说明，说明新增事实或差异）。duplicate 表示同一事件的重复转载，related 表示同一事件的相关报道，independent 表示独立观点或新事件。不得自创候选编号，不得增加字段。`
 const DeepAnalysisPrompt = `深度分析：依据标题、已有中文摘要和编号原文片段，返回 JSON：background（问题背景），method（方法），evidence（证据与实验条件），limitations（局限），related（相关条目字符串数组），evidence_refs（引用片段编号数组），basis（原文充分时为 full，否则为 abstract）。无实验数据时明确写明未提供。不得增加字段。`
+const BriefPrompt = `简报：依据本期事件组和文章编号，提炼关键变化、事件进展与延伸阅读。返回 JSON：summary（中文导语，概述本期重点与覆盖情况），claims（数组，每项含 text 和 article_ids；article_ids 只能使用输入中的文章编号，每条结论至少引用一个编号，不得引用不存在的编号）。不要增加字段。`
+
+func ValidateBrief(raw json.RawMessage) error {
+	var b Brief
+	if strict(raw, &b) != nil {
+		return errors.New("invalid_fields")
+	}
+	if strings.TrimSpace(b.Summary) == "" || utf8.RuneCountInString(b.Summary) > 4000 {
+		return errors.New("invalid_brief_summary")
+	}
+	if b.Claims == nil || len(b.Claims) == 0 || len(b.Claims) > 30 {
+		return errors.New("invalid_brief_claims")
+	}
+	for _, c := range b.Claims {
+		if strings.TrimSpace(c.Text) == "" || utf8.RuneCountInString(c.Text) > 2000 || len(c.ArticleIDs) == 0 || len(c.ArticleIDs) > 10 {
+			return errors.New("invalid_brief_claim")
+		}
+		seen := map[string]bool{}
+		for _, id := range c.ArticleIDs {
+			if strings.TrimSpace(id) == "" || seen[id] {
+				return errors.New("invalid_brief_citation")
+			}
+			seen[id] = true
+		}
+	}
+	return nil
+}
 
 func Rank(a Analysis, r Relevance, published *time.Time, now time.Time) (float64, map[string]any) {
 	fresh := ranking.Freshness(published, a.Labels, now)

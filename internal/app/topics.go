@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type topicInput struct {
@@ -195,6 +196,12 @@ func (s *Server) createTopic(w http.ResponseWriter, r *http.Request) error {
 		}
 		if _, err := tx.ExecContext(r.Context(), `INSERT INTO schedule(topic_id,scope,kind,interval_minutes,enabled,next_run_at) VALUES($1,$2,'discovery',$3,$4,now()+($3::integer * interval '1 minute'))`, id, scope, in.DiscoveryInterval, in.DiscoveryEnabled); err != nil {
 			return nil, err
+		}
+		nextDelivery := nextLocalMidnight("Asia/Shanghai", time.Now())
+		for _, kind := range []string{"top10", "brief"} {
+			if _, err := tx.ExecContext(r.Context(), `INSERT INTO schedule(topic_id,scope,kind,interval_minutes,timezone,enabled,next_run_at) VALUES($1,$2,$3,1440,'Asia/Shanghai',true,$4)`, id, scope, kind, nextDelivery); err != nil {
+				return nil, err
+			}
 		}
 		return queryJSON(tx, r, `SELECT row_to_json(t) FROM topic t WHERE id=$1`, id)
 	})
@@ -411,4 +418,13 @@ func boolValue(v any) bool {
 		return b
 	}
 	return false
+}
+
+func nextLocalMidnight(tz string, now time.Time) time.Time {
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, loc)
 }

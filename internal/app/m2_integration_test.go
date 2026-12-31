@@ -470,10 +470,10 @@ func TestM2SchedulesKindsAndPreview(t *testing.T) {
 			kinds[sc["kind"].(string)] = sc
 		}
 	}
-	if len(kinds) != 3 || kinds["subscription"] == nil || kinds["search"] == nil || kinds["discovery"] == nil {
+	if len(kinds) != 5 || kinds["subscription"] == nil || kinds["search"] == nil || kinds["discovery"] == nil || kinds["top10"] == nil || kinds["brief"] == nil {
 		t.Fatalf("schedules %#v", kinds)
 	}
-	if kinds["search"]["enabled"] != true || kinds["discovery"]["enabled"] != false {
+	if kinds["search"]["enabled"] != true || kinds["discovery"]["enabled"] != false || kinds["top10"]["enabled"] != true || kinds["brief"]["enabled"] != true {
 		t.Fatalf("schedule flags %#v", kinds)
 	}
 	if _, err := h.db.Exec(`UPDATE schedule SET next_run_at=now()-interval '1 second' WHERE topic_id=$1 AND kind='search'`, topic["id"]); err != nil {

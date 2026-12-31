@@ -16,6 +16,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) error {
 		return fail(422, "资源 ID 无效")
 	}
 	switch {
+	case path == "home" && r.Method == "GET":
+		return s.home(w, r)
+	case path == "editions" && r.Method == "GET":
+		return s.listEditions(w, r)
+	case len(parts) == 3 && parts[0] == "editions" && parts[2] == "versions" && r.Method == "GET":
+		return s.listEditionVersions(w, r, parts[1])
+	case len(parts) == 4 && parts[0] == "editions" && parts[2] == "versions" && r.Method == "GET":
+		return s.getEditionVersion(w, r, parts[1], parts[3])
 	case path == "topics" && r.Method == "GET":
 		return s.list(w, r, `SELECT row_to_json(t) FROM (SELECT * FROM topic ORDER BY created_at,id) t`)
 	case path == "topics" && r.Method == "POST":
@@ -165,7 +173,18 @@ func (s *Server) editSchedule(w http.ResponseWriter, r *http.Request, id string)
 	if _, err := time.LoadLocation(in.Timezone); err != nil {
 		return fail(422, "无效时区")
 	}
-	res, err := s.DB.ExecContext(r.Context(), `UPDATE schedule SET interval_minutes=$1,enabled=$2,timezone=$3,next_run_at=now()+($1::integer * interval '1 minute'),revision=revision+1 WHERE id=$4 AND revision=$5`, in.Interval, in.Enabled, in.Timezone, id, v)
+	var kind string
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT kind FROM schedule WHERE id=$1`, id).Scan(&kind); err != nil {
+		return err
+	}
+	next := time.Now().Add(time.Duration(in.Interval) * time.Minute)
+	if (kind == "top10" || kind == "brief") && in.Interval%1440 == 0 {
+		loc, _ := time.LoadLocation(in.Timezone)
+		local := time.Now().In(loc)
+		days := in.Interval / 1440
+		next = time.Date(local.Year(), local.Month(), local.Day()+days, 0, 0, 0, 0, loc)
+	}
+	res, err := s.DB.ExecContext(r.Context(), `UPDATE schedule SET interval_minutes=$1,enabled=$2,timezone=$3,next_run_at=$4,revision=revision+1 WHERE id=$5 AND revision=$6`, in.Interval, in.Enabled, in.Timezone, next, id, v)
 	if err := checkRows(res, err); err != nil {
 		return err
 	}
@@ -187,47 +206,66 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch in.Kind {
 	case "subscription", "search", "discovery":
+		if !validID(in.Topic) {
+			return fail(422, "主题 ID 无效")
+		}
 	case "backfill":
+		if !validID(in.Topic) {
+			return fail(422, "主题 ID 无效")
+		}
 		if in.Range == nil || in.Range.Start.IsZero() || in.Range.End.IsZero() || !in.Range.End.After(in.Range.Start) {
 			return fail(422, "回溯需要有效的起止时间")
 		}
 		if in.Range.End.Sub(in.Range.Start) > 366*24*time.Hour {
 			return fail(422, "回溯区间不能超过 366 天")
 		}
+	case "top10", "brief":
+		if in.Topic != "" && !validID(in.Topic) {
+			return fail(422, "主题 ID 无效")
+		}
+		if in.Range != nil && (in.Range.Start.IsZero() || in.Range.End.IsZero() || !in.Range.End.After(in.Range.Start)) {
+			return fail(422, "交付窗口无效")
+		}
+		if in.Range != nil && in.Range.End.Sub(in.Range.Start) > 366*24*time.Hour {
+			return fail(422, "交付窗口不能超过 366 天")
+		}
 	default:
-		return fail(422, "支持 subscription、search、discovery、backfill")
-	}
-	if !validID(in.Topic) {
-		return fail(422, "主题 ID 无效")
+		return fail(422, "支持 subscription、search、discovery、backfill、top10、brief")
 	}
 	if in.SourceID != "" && !validID(in.SourceID) {
 		return fail(422, "来源 ID 无效")
 	}
 	return s.mutate(w, r, in, 202, func(tx *sql.Tx) (any, error) {
-		var enabled bool
-		if err := tx.QueryRowContext(r.Context(), `SELECT enabled FROM topic WHERE id=$1`, in.Topic).Scan(&enabled); err != nil {
-			return nil, err
-		}
-		if !enabled {
-			return nil, fail(409, "主题已暂停")
-		}
-		params := map[string]any{}
-		if in.Kind == "backfill" {
-			params["range"] = map[string]any{"start": in.Range.Start, "end": in.Range.End}
-			if in.SourceID != "" {
-				var exists bool
-				if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM topic_source WHERE topic_id=$1 AND source_id=$2)`, in.Topic, in.SourceID).Scan(&exists); err != nil {
-					return nil, err
-				}
-				if !exists {
-					return nil, fail(422, "来源不属于该主题")
-				}
-				params["source_id"] = in.SourceID
+		if in.Topic != "" {
+			var enabled bool
+			if err := tx.QueryRowContext(r.Context(), `SELECT enabled FROM topic WHERE id=$1`, in.Topic).Scan(&enabled); err != nil {
+				return nil, err
+			}
+			if !enabled {
+				return nil, fail(409, "主题已暂停")
 			}
 		}
+		params := map[string]any{}
+		if in.Range != nil && (in.Kind == "backfill" || in.Kind == "top10" || in.Kind == "brief") {
+			params["range"] = map[string]any{"start": in.Range.Start, "end": in.Range.End}
+		}
+		if in.Kind == "backfill" && in.SourceID != "" {
+			var exists bool
+			if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM topic_source WHERE topic_id=$1 AND source_id=$2)`, in.Topic, in.SourceID).Scan(&exists); err != nil {
+				return nil, err
+			}
+			if !exists {
+				return nil, fail(422, "来源不属于该主题")
+			}
+			params["source_id"] = in.SourceID
+		}
 		raw, _ := json.Marshal(params)
+		var topicArg any
+		if in.Topic != "" {
+			topicArg = in.Topic
+		}
 		var id string
-		err := tx.QueryRowContext(r.Context(), `INSERT INTO run(topic_id,kind,params) VALUES($1,$2,$3) RETURNING id`, in.Topic, in.Kind, string(raw)).Scan(&id)
+		err := tx.QueryRowContext(r.Context(), `INSERT INTO run(topic_id,kind,params) VALUES($1,$2,$3) RETURNING id`, topicArg, in.Kind, string(raw)).Scan(&id)
 		return map[string]string{"run_id": id, "status": "queued"}, err
 	})
 }

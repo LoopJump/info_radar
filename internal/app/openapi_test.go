@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestOpenAPIMatchesM3Routes(t *testing.T) {
+func TestOpenAPIMatchesRoutes(t *testing.T) {
 	raw, err := os.ReadFile("../../design/contracts/openapi.json")
 	if err != nil {
 		t.Fatal(err)
@@ -27,6 +27,10 @@ func TestOpenAPIMatchesM3Routes(t *testing.T) {
 	}
 	expected := map[string][]string{
 		"/healthz":                          {"get"},
+		"/home":                             {"get"},
+		"/editions":                         {"get"},
+		"/editions/{id}/versions":           {"get"},
+		"/editions/{id}/versions/{version}": {"get"},
 		"/session":                          {"get", "post", "delete"},
 		"/topics":                           {"get", "post"},
 		"/topics/{id}":                      {"patch"},
